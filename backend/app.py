@@ -37,6 +37,13 @@ def create_app() -> Flask:
     app.secret_key = secret_key
     app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024  # 1 MB request cap
 
+    # Comma-separated exact origins, e.g. https://your-app.vercel.app.
+    cors_allowed_origins = {
+        origin.strip().rstrip("/")
+        for origin in (os.getenv("CORS_ALLOWED_ORIGINS") or "").split(",")
+        if origin.strip()
+    }
+
     proxy_count = max(0, int(os.getenv("TRUSTED_PROXY_COUNT") or "1"))
     if proxy_count > 0:
         app.wsgi_app = ProxyFix(  # type: ignore[method-assign]
@@ -152,6 +159,16 @@ def create_app() -> Flask:
 
     @app.after_request
     def add_security_and_compression(resp: Any) -> Any:
+        origin = (request.headers.get("Origin") or "").strip().rstrip("/")
+        if origin:
+            resp.headers.add("Vary", "Origin")
+        if origin and origin in cors_allowed_origins:
+            resp.headers["Access-Control-Allow-Origin"] = origin
+            resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+            resp.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+            resp.headers["Access-Control-Max-Age"] = "600"
+
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         resp.headers.setdefault(

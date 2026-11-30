@@ -112,6 +112,34 @@ class FlaskRouteSmokeTests(unittest.TestCase):
             if prev is not None:
                 os.environ["DATABASE_URL"] = prev
 
+    def test_cors_allows_only_configured_frontend_origin(self) -> None:
+        from unittest.mock import patch
+
+        from backend.app import create_app
+
+        allowed_origin = "https://forgettest-frontend.vercel.app"
+        with patch.dict(os.environ, {"CORS_ALLOWED_ORIGINS": allowed_origin}):
+            app = create_app()
+            client = app.test_client()
+
+            preflight = client.options(
+                "/api/auth/login",
+                headers={
+                    "Origin": allowed_origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "authorization,content-type",
+                },
+            )
+            self.assertEqual(preflight.status_code, 200)
+            self.assertEqual(preflight.headers.get("Access-Control-Allow-Origin"), allowed_origin)
+            self.assertIn("Authorization", preflight.headers.get("Access-Control-Allow-Headers", ""))
+
+            denied = client.options(
+                "/api/auth/login",
+                headers={"Origin": "https://untrusted.example"},
+            )
+            self.assertNotIn("Access-Control-Allow-Origin", denied.headers)
+
     def test_static_vendor_and_app_caching_headers(self) -> None:
         from backend.app import create_app
 

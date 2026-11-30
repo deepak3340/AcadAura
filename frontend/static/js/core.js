@@ -169,6 +169,16 @@
 
   /* -------------------------------------------------------------------- api */
 
+  // Production API is hosted separately from this static Vercel frontend.
+  // Keep every API call (including file downloads) routed through this base URL.
+  const API_BASE_URL = 'https://forgettest.onrender.com';
+
+  function resolveApiUrl(url) {
+    const value = String(url || '');
+    if (/^https?:\/\//i.test(value)) return value;
+    return API_BASE_URL + (value.startsWith('/') ? value : '/' + value);
+  }
+
   const TOKEN_KEY = 'acadaura_auth_token';
 
   AA.getToken = function () {
@@ -200,6 +210,7 @@
   /* Central API request handler */
   async function request(url, options) {
     options = options || {};
+    url = resolveApiUrl(url);
 
     const token = AA.getToken();
     const headers = Object.assign({}, options.headers || {});
@@ -286,7 +297,7 @@
       res.status === 401 &&
       token &&
       /session|unauthori/i.test(data.error || '') &&
-      url !== '/api/auth/login'
+      new URL(url).pathname !== '/api/auth/login'
     ) {
       if (AA.onSessionExpired) {
         AA.onSessionExpired(data.error);
@@ -344,7 +355,7 @@
     try {
       const token = AA.getToken();
 
-      const res = await fetch(url + AA.qs(params), {
+      const res = await fetch(resolveApiUrl(url) + AA.qs(params), {
         headers: token
           ? { Authorization: 'Bearer ' + token }
           : {},

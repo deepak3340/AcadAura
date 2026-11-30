@@ -21,3 +21,16 @@
 4. **Verify** – `GET /api/health` → `{"status":"ok"}`, then sign in.
 
 Never commit `.env`; rotate any credential that was ever shared in a zip/chat.
+
+## Split hosting: Vercel frontend + Render API
+
+When the static frontend is deployed to Vercel and Flask is deployed to Render:
+
+1. The frontend API base URL is configured in `frontend/static/js/core.js` as `https://forgettest.onrender.com`. Update that constant if the Render service URL changes.
+2. In Render, set `CORS_ALLOWED_ORIGINS` to the exact Vercel production origin, for example `https://forgettest-frontend.vercel.app` (no trailing slash). For multiple trusted origins, separate them with commas.
+3. Redeploy the Render service after changing its environment variables.
+4. Deploy the `frontend/` directory to Vercel with no build command and no output directory override.
+5. The frontend sends the session token in the `Authorization: Bearer ...` header. Cross-origin cookies are not required. Excel downloads also require the backend to expose the `Content-Disposition` response header, which the CORS handler does.
+6. Verify `https://forgettest.onrender.com/api/health`, then test login, authenticated pages, forgot-password OTP, and Excel export from the Vercel URL.
+
+Only add Vercel domains that you control to `CORS_ALLOWED_ORIGINS`; do not use `*` for production.
