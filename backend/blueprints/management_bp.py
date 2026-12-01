@@ -466,11 +466,34 @@ def execute_promotions() -> Any:
             cur.execute("SELECT id, name FROM public.classes")
             class_map = {r["id"]: r["name"] for r in cur.fetchall()}
 
-            promoted_cnt = 0
-            repeated_cnt = 0
-            transferred_cnt = 0
-            dropped_cnt = 0
+            decision_student_ids = [
+                str(item.get("studentId") or "").strip()
+                for item in decisions
+                if str(item.get("studentId") or "").strip()
+            ]
+            src_enr_map: dict[str, dict[str, Any]] = {}
+            tgt_enr_ids: set[str] = set()
+            if decision_student_ids:
+                cur.execute(
+                    """
+                    SELECT * FROM public.student_enrollments
+                    WHERE academic_year_id = %s AND student_id = ANY(%s)
+                    """,
+                    (source_year_id, decision_student_ids),
+                )
+                src_enr_map = {r["student_id"]: r for r in cur.fetchall()}
 
+                cur.execute(
+                    """
+                    SELECT student_id FROM public.student_enrollments
+                    WHERE academic_year_id = %s AND student_id = ANY(%s)
+                    """,
+                    (target_year_id, decision_student_ids),
+                )
+                tgt_enr_ids = {r["student_id"] for r in cur.fetchall()}
+
+            validated_ops: list[dict[str, Any]] = []
+            seen_target_students: set[str] = set()
             for item in decisions:
                 student_id = str(item.get("studentId") or "").strip()
                 decision = str(item.get("decision") or "").strip()
@@ -484,15 +507,7 @@ def execute_promotions() -> Any:
                         ),
                         400,
                     )
-                cur.execute(
-                    """
-                    SELECT * FROM public.student_enrollments
-                    WHERE student_id = %s AND academic_year_id = %s
-                    LIMIT 1
-                    """,
-                    (student_id, source_year_id),
-                )
-                src_enr = cur.fetchone()
+                src_enr = src_enr_map.get(student_id)
                 if not src_enr:
                     return (
                         jsonify(
@@ -503,15 +518,7 @@ def execute_promotions() -> Any:
                         ),
                         404,
                     )
-                cur.execute(
-                    """
-                    SELECT id FROM public.student_enrollments
-                    WHERE student_id = %s AND academic_year_id = %s
-                    LIMIT 1
-                    """,
-                    (student_id, target_year_id),
-                )
-                if cur.fetchone():
+                if student_id in tgt_enr_ids or student_id in seen_target_students:
                     return (
                         jsonify(
                             {
@@ -521,30 +528,18 @@ def execute_promotions() -> Any:
                         ),
                         409,
                     )
+                seen_target_students.add(student_id)
 
                 remarks = str(item.get("remarks") or "").strip()
-
                 if decision in ("transferred", "dropped"):
-                    cur.execute(
-                        """
-                        UPDATE public.student_enrollments
-                        SET status = %s, remarks = %s
-                        WHERE id = %s
-                        """,
-                        (decision, remarks, src_enr["id"]),
+                    validated_ops.append(
+                        {
+                            "student_id": student_id,
+                            "decision": decision,
+                            "src_enr": src_enr,
+                            "remarks": remarks,
+                        }
                     )
-                    cur.execute(
-                        """
-                        UPDATE public.students
-                        SET lifecycle_status = %s, updated_at = NOW()
-                        WHERE id = %s
-                        """,
-                        (decision, student_id),
-                    )
-                    if decision == "transferred":
-                        transferred_cnt += 1
-                    else:
-                        dropped_cnt += 1
                     continue
 
                 if decision == "repeated":
@@ -579,6 +574,51 @@ def execute_promotions() -> Any:
                         ),
                         400,
                     )
+                validated_ops.append(
+                    {
+                        "student_id": student_id,
+                        "decision": decision,
+                        "src_enr": src_enr,
+                        "remarks": remarks,
+                        "target_class_id": target_class_id,
+                        "target_sec": target_sec,
+                        "target_roll": target_roll,
+                    }
+                )
+
+            promoted_cnt = 0
+            repeated_cnt = 0
+            transferred_cnt = 0
+            dropped_cnt = 0
+
+            for op in validated_ops:
+                student_id = op["student_id"]
+                decision = op["decision"]
+                src_enr = op["src_enr"]
+                remarks = op["remarks"]
+
+                if decision in ("transferred", "dropped"):
+                    cur.execute(
+                        """
+                        UPDATE public.student_enrollments
+                        SET status = %s, remarks = %s
+                        WHERE id = %s
+                        """,
+                        (decision, remarks, src_enr["id"]),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE public.students
+                        SET lifecycle_status = %s, updated_at = NOW()
+                        WHERE id = %s
+                        """,
+                        (decision, student_id),
+                    )
+                    if decision == "transferred":
+                        transferred_cnt += 1
+                    else:
+                        dropped_cnt += 1
+                    continue
 
                 cur.execute(
                     """
@@ -604,9 +644,9 @@ def execute_promotions() -> Any:
                         new_enr_id,
                         student_id,
                         target_year_id,
-                        target_class_id,
-                        target_sec,
-                        target_roll,
+                        op["target_class_id"],
+                        op["target_sec"],
+                        op["target_roll"],
                         decision,
                         src_enr["id"],
                         remarks,
@@ -1823,7 +1863,12 @@ def list_students() -> Any:
             ay_id = active_ay["id"] if active_ay else ""
 
         with conn.cursor() as cur:
-            allowed_pairs: list[tuple[str, str]] | None = None
+            where_clauses: list[str] = []
+            params: list[Any] = [ay_id or None]
+
+            if not include_archived:
+                where_clauses.append("st.lifecycle_status <> 'archived'")
+
             if sess["role"] == "staff":
                 today = today_kolkata()
                 cur.execute(
@@ -1840,10 +1885,51 @@ def list_students() -> Any:
                 if not allowed_pairs:
                     return jsonify({"success": True, "students": []})
 
+                pair_clauses = []
+                for cid, sec in allowed_pairs:
+                    if sec == "":
+                        pair_clauses.append("se.class_id = %s")
+                        params.append(cid)
+                    else:
+                        pair_clauses.append("(se.class_id = %s AND COALESCE(se.section_name, '') = %s)")
+                        params.extend([cid, sec])
+                where_clauses.append("(" + " OR ".join(pair_clauses) + ")")
+
+            if class_id and class_id != "all":
+                where_clauses.append("se.class_id = %s")
+                params.append(class_id)
+
+            if section_name and section_name != "all":
+                where_clauses.append("COALESCE(se.section_name, '') = %s")
+                params.append(section_name)
+
+            if search:
+                escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                like_pat = f"%{escaped}%"
+                where_clauses.append(
+                    """(
+                        LOWER(st.full_name) LIKE %s ESCAPE '\\'
+                        OR LOWER(COALESCE(se.roll_no, '')) LIKE %s ESCAPE '\\'
+                        OR LOWER(COALESCE(st.admission_no, '')) LIKE %s ESCAPE '\\'
+                        OR LOWER(COALESCE(st.guardian_name, '')) LIKE %s ESCAPE '\\'
+                    )"""
+                )
+                params.extend([like_pat, like_pat, like_pat, like_pat])
+
+            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
             cur.execute(
-                """
+                f"""
                 SELECT
-                    st.*,
+                    st.id,
+                    st.admission_no,
+                    st.full_name,
+                    st.gender,
+                    st.guardian_name,
+                    st.guardian_mobile,
+                    st.admission_date,
+                    st.lifecycle_status,
+                    st.archived_at,
                     se.id AS enrollment_id,
                     se.academic_year_id,
                     se.class_id,
@@ -1855,61 +1941,34 @@ def list_students() -> Any:
                 LEFT JOIN public.student_enrollments se
                     ON se.student_id = st.id AND se.academic_year_id = %s
                 LEFT JOIN public.classes c ON c.id = se.class_id
+                {where_sql}
                 ORDER BY st.full_name ASC
                 """,
-                (ay_id or None,),
+                tuple(params),
             )
             rows = cur.fetchall()
 
-        out = []
-        for r in rows:
-            if not include_archived and r["lifecycle_status"] == "archived":
-                continue
-            if sess["role"] == "staff" and allowed_pairs is not None:
-                if not r.get("class_id"):
-                    continue
-                sec_val = r.get("section_name") or ""
-                if not any(
-                    cid == r["class_id"] and (s == "" or s == sec_val)
-                    for cid, s in allowed_pairs
-                ):
-                    continue
-            if class_id and class_id != "all" and r.get("class_id") != class_id:
-                continue
-            if section_name and section_name != "all" and (r.get("section_name") or "") != section_name:
-                continue
-            if search:
-                hay = " ".join(
-                    [
-                        str(r.get("full_name") or ""),
-                        str(r.get("roll_no") or ""),
-                        str(r.get("admission_no") or ""),
-                        str(r.get("guardian_name") or ""),
-                    ]
-                ).lower()
-                if search not in hay:
-                    continue
-
-            out.append(
-                {
-                    "id": r["id"],
-                    "admissionNo": r.get("admission_no") or "",
-                    "fullName": r["full_name"],
-                    "gender": r["gender"],
-                    "guardianName": r.get("guardian_name") or "",
-                    "guardianMobile": r.get("guardian_mobile") or "",
-                    "admissionDate": to_date_str(r["admission_date"]),
-                    "lifecycleStatus": r["lifecycle_status"],
-                    "enrollmentId": r.get("enrollment_id"),
-                    "academicYearId": r.get("academic_year_id"),
-                    "classId": r.get("class_id"),
-                    "className": r.get("class_name") or "",
-                    "sectionName": r.get("section_name") or "",
-                    "rollNo": r.get("roll_no") or "",
-                    "enrollmentStatus": r.get("enrollment_status") or "",
-                    "archivedAt": to_iso(r.get("archived_at")),
-                }
-            )
+        out = [
+            {
+                "id": r["id"],
+                "admissionNo": r.get("admission_no") or "",
+                "fullName": r["full_name"],
+                "gender": r["gender"],
+                "guardianName": r.get("guardian_name") or "",
+                "guardianMobile": r.get("guardian_mobile") or "",
+                "admissionDate": to_date_str(r["admission_date"]),
+                "lifecycleStatus": r["lifecycle_status"],
+                "enrollmentId": r.get("enrollment_id"),
+                "academicYearId": r.get("academic_year_id"),
+                "classId": r.get("class_id"),
+                "className": r.get("class_name") or "",
+                "sectionName": r.get("section_name") or "",
+                "rollNo": r.get("roll_no") or "",
+                "enrollmentStatus": r.get("enrollment_status") or "",
+                "archivedAt": to_iso(r.get("archived_at")),
+            }
+            for r in rows
+        ]
 
         out.sort(key=lambda s: (s["className"] or "zzz", s["sectionName"], roll_sort_key(s["rollNo"]), s["fullName"]))
         return jsonify({"success": True, "students": out})

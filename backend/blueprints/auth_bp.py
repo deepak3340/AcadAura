@@ -1,6 +1,7 @@
 import datetime as dt
 import os
 import secrets
+import threading
 import time
 from typing import Any
 
@@ -40,6 +41,7 @@ principal_pw_bp = Blueprint("principal_pw", __name__, url_prefix="/principal")
 
 # Sliding window rate limit backed by both in-process tracker and persistent audit_logs backstop
 _login_attempts: dict[str, dict[str, Any]] = {}
+_login_attempts_lock = threading.Lock()
 MAX_FAILS = 5
 WINDOW_SEC = 900
 LOCKOUT_SEC = 900
@@ -50,13 +52,27 @@ def _rate_keys(ip: str, ident: str) -> tuple[str, str]:
     return (f"ip:{ip}", f"id:{ident.lower()}")
 
 
+def _prune_login_attempts_locked(now_ms: int) -> None:
+    if len(_login_attempts) <= 500:
+        return
+    expired = [
+        k
+        for k, rec in _login_attempts.items()
+        if rec.get("blocked_until_ms", 0) <= now_ms
+        and (now_ms - rec.get("first_fail_ms", 0)) > WINDOW_SEC * 1000
+    ]
+    for k in expired:
+        _login_attempts.pop(k, None)
+
+
 def _check_rate_limit(ip: str, ident: str) -> str | None:
     now_ms = int(time.time() * 1000)
-    for k in _rate_keys(ip, ident):
-        rec = _login_attempts.get(k)
-        if rec and rec.get("blocked_until_ms", 0) > now_ms:
-            mins = max(1, (rec["blocked_until_ms"] - now_ms + 59999) // 60000)
-            return f"Too many failed login attempts. Try again in {mins} minute(s)."
+    with _login_attempts_lock:
+        for k in _rate_keys(ip, ident):
+            rec = _login_attempts.get(k)
+            if rec and rec.get("blocked_until_ms", 0) > now_ms:
+                mins = max(1, (rec["blocked_until_ms"] - now_ms + 59999) // 60000)
+                return f"Too many failed login attempts. Try again in {mins} minute(s)."
     return None
 
 
@@ -83,29 +99,30 @@ def _check_db_rate_limit(conn: Any, target_id: str) -> str | None:
 
 def _record_failure(ip: str, ident: str) -> None:
     now_ms = int(time.time() * 1000)
-    for k in _rate_keys(ip, ident):
-        rec = _login_attempts.get(k)
-        if not rec or (now_ms - rec["first_fail_ms"]) > WINDOW_SEC * 1000:
-            _login_attempts[k] = {
-                "count": 1,
-                "first_fail_ms": now_ms,
-                "blocked_until_ms": 0,
-            }
-        else:
-            rec["count"] += 1
-            if rec["count"] >= MAX_FAILS:
-                rec["blocked_until_ms"] = now_ms + LOCKOUT_SEC * 1000
+    with _login_attempts_lock:
+        _prune_login_attempts_locked(now_ms)
+        for k in _rate_keys(ip, ident):
+            rec = _login_attempts.get(k)
+            if not rec or (now_ms - rec["first_fail_ms"]) > WINDOW_SEC * 1000:
+                _login_attempts[k] = {
+                    "count": 1,
+                    "first_fail_ms": now_ms,
+                    "blocked_until_ms": 0,
+                }
+            else:
+                rec["count"] += 1
+                if rec["count"] >= MAX_FAILS:
+                    rec["blocked_until_ms"] = now_ms + LOCKOUT_SEC * 1000
 
 
 def _clear_rate_limit(ip: str, ident: str) -> None:
-    for k in _rate_keys(ip, ident):
-        _login_attempts.pop(k, None)
+    with _login_attempts_lock:
+        for k in _rate_keys(ip, ident):
+            _login_attempts.pop(k, None)
 
 
 def _issue_session_cookie(resp: Any, raw_token: str, expires_dt: dt.datetime) -> Any:
-    is_secure_req = bool(
-        request.is_secure or os.getenv("APP_ENV", "").lower() == "production"
-    )
+    is_secure_req = bool(request.is_secure)
     resp.set_cookie(
         "acadaura_session",
         raw_token,

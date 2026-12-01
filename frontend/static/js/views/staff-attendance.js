@@ -34,14 +34,25 @@
       }
 
       ctx.el.innerHTML = `<div id="tabs"></div><div id="tab-body"></div>`;
+      const tabsEl = ctx.el.querySelector('#tabs');
       const body = ctx.el.querySelector('#tab-body');
-      const drawTabs = () => {
-        ctx.el.querySelector('#tabs').innerHTML = AA.tabs(TABS, S.tab);
+      const drawTabs = (syncScroll) => {
+        AA.updateTabs(tabsEl, TABS, S.tab, 'data-tab', syncScroll);
       };
-      ctx.el.querySelector('#tabs').addEventListener('click', (e) => {
+      const selectTab = (nextId, dir) => {
+        if (!nextId || nextId === S.tab || !TABS.some((t) => t.id === nextId)) return;
+        const prevIdx = TABS.findIndex((t) => t.id === S.tab);
+        const nextIdx = TABS.findIndex((t) => t.id === nextId);
+        S.tab = nextId;
+        drawTabs(true);
+        AA.animateTabPanel(body, dir || (nextIdx >= prevIdx ? 1 : -1));
+        draw();
+      };
+      tabsEl.addEventListener('click', (e) => {
         const b = e.target.closest('[data-tab]'); if (!b) return;
-        S.tab = b.dataset.tab; drawTabs(); draw();
+        selectTab(b.dataset.tab);
       });
+      AA.bindTabSwipe({ el: body, tabsEl, tabs: TABS, getActive: () => S.tab, onSelect: selectTab, ctx });
 
       const sectionsFor = (classId) => {
         const cls = S.classes.find((c) => c.id === classId);
@@ -56,10 +67,10 @@
         const hasAll = S.options.some((a) => a.classId === S.classId && !a.sectionName);
         body.innerHTML = `
           <div class="aa-card mb-3"><div class="row g-3">
-            <div class="col-6 col-lg-3"><label class="form-label">Academic Year</label><select class="form-select form-select-sm" id="f-ay">${S.years.map((y) => `<option value="${y.id}"${y.id === S.ayId ? ' selected' : ''}>${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
-            <div class="col-6 col-lg-3"><label class="form-label">Assigned Class</label><select class="form-select form-select-sm" id="f-class"><option value="">Select Assigned Class</option>${AA.options(S.classes, S.classId)}</select></div>
-            <div class="col-6 col-lg-3"><label class="form-label">Section</label><select class="form-select form-select-sm" id="f-sec">${hasAll ? `<option value=""${S.section === '' ? ' selected' : ''}>All Sections</option>` : ''}${sectionsFor(S.classId).map((s) => `<option value="${AA.esc(s)}"${s === S.section ? ' selected' : ''}>Section ${AA.esc(s)}</option>`).join('')}</select></div>
-            <div class="col-6 col-lg-3"><label class="form-label">Attendance Date</label><input class="form-control form-control-sm" type="date" id="f-date" max="${AA.todayIST()}" value="${AA.esc(S.date)}"></div>
+            <div class="col-12 col-sm-6 col-lg-3"><label class="form-label">Academic Year</label><select class="form-select form-select-sm" id="f-ay">${S.years.map((y) => `<option value="${y.id}"${y.id === S.ayId ? ' selected' : ''}>${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
+            <div class="col-12 col-sm-6 col-lg-3"><label class="form-label">Assigned Class</label><select class="form-select form-select-sm" id="f-class"><option value="">Select Assigned Class</option>${AA.options(S.classes, S.classId)}</select></div>
+            <div class="col-12 col-sm-6 col-lg-3"><label class="form-label">Section</label><select class="form-select form-select-sm" id="f-sec">${hasAll ? `<option value=""${S.section === '' ? ' selected' : ''}>All Sections</option>` : ''}${sectionsFor(S.classId).map((s) => `<option value="${AA.esc(s)}"${s === S.section ? ' selected' : ''}>Section ${AA.esc(s)}</option>`).join('')}</select></div>
+            <div class="col-12 col-sm-6 col-lg-3"><label class="form-label">Attendance Date</label><input class="form-control form-control-sm" type="date" id="f-date" max="${AA.todayIST()}" value="${AA.esc(S.date)}"></div>
           </div></div>
           <div id="mark-alerts"></div><div class="aa-card" id="mark-card">${AA.skeleton(4)}</div>`;
         body.querySelector('#f-ay').onchange = (e) => { S.ayId = e.target.value; loadRoster(); };
@@ -96,6 +107,12 @@
 
       function drawRoster() {
         const card = body.querySelector('#mark-card'); const canEdit = !!(S.meta && S.meta.canEdit);
+        if (S.meta && !S.meta.success) {
+          card.innerHTML = AA.errorRetry(S.meta.error || 'Failed to load student roster.');
+          const rb = card.querySelector('[data-retry]');
+          if (rb) rb.onclick = () => loadRoster();
+          return;
+        }
         card.innerHTML = `
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
             ${AA.att.countsHtml(S.roster, true)}
@@ -148,9 +165,9 @@
 
       /* ---------------------------------------------------- HISTORY tab */
       function drawHistory() {
-        body.innerHTML = `<div class="d-flex flex-wrap gap-2 mb-3">
-          <select class="form-select form-select-sm w-auto" id="h-ay"><option value="all">All Academic Years</option>${S.years.map((y) => `<option value="${y.id}"${y.id === S.historyAyId ? ' selected' : ''}>${AA.esc(y.name)} (${y.status})</option>`).join('')}</select>
-          <select class="form-select form-select-sm w-auto" id="h-class"><option value="all">All Assigned Classes</option>${AA.options(S.classes, S.historyClass)}</select></div>
+        body.innerHTML = `<div class="row g-2 mb-3">
+          <div class="col-12 col-sm-6 col-md-auto"><select class="form-select form-select-sm" id="h-ay"><option value="all">All Academic Years</option>${S.years.map((y) => `<option value="${y.id}"${y.id === S.historyAyId ? ' selected' : ''}>${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
+          <div class="col-12 col-sm-6 col-md-auto"><select class="form-select form-select-sm" id="h-class"><option value="all">All Assigned Classes</option>${AA.options(S.classes, S.historyClass)}</select></div></div>
           <div class="aa-card" id="h-list">${AA.skeleton(4)}</div>`;
         const load = async () => {
           const list = body.querySelector('#h-list'); list.innerHTML = AA.skeleton(4);
@@ -161,8 +178,7 @@
           list.onclick = (e) => {
             const b = e.target.closest('[data-open]'); if (!b) return;
             const h = rows[+b.dataset.open];
-            S.ayId = h.academicYearId; S.classId = h.classId; S.section = h.sectionName || ''; S.date = h.date; S.tab = 'mark';
-            drawTabs(); draw();
+            S.ayId = h.academicYearId; S.classId = h.classId; S.section = h.sectionName || ''; S.date = h.date; selectTab('mark', -1);
           };
         };
         body.querySelector('#h-ay').onchange = (e) => { S.historyAyId = e.target.value; load(); };

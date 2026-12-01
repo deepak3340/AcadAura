@@ -1,6 +1,6 @@
 # UI smoke test (optional)
 
-Loads the real Vanilla-JS frontend in jsdom against a real Flask server on a throw-away SQLite DB and clicks
+Loads the real Vanilla-JS frontend in jsdom against the Flask server connected to a configured test Supabase PostgreSQL database (`DATABASE_URL`) and clicks
 through every screen (login by email/mobile/UID, all principal and teacher modules).
 
 ```bash

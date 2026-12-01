@@ -39,7 +39,7 @@
         ${o.showStatusBadge ? `<td data-badge>${AA.att.statusBadge(r.status)}</td>` : ''}
         <td><div class="aa-seg" role="group">${SEG.concat([{ val: 'not_marked', label: o.clearLabel || 'Not Marked' }]).map((b) =>
           `<button type="button" data-set="${b.val}" class="${r.status === b.val ? 'on-' + b.val : ''}"${o.canEdit ? '' : ' disabled'}>${b.label}</button>`).join('')}</div></td>
-        ${o.showNote ? `<td><input class="form-control form-control-sm" data-note type="text" value="${AA.esc(r.note || '')}" placeholder="Optional note"${o.canEdit ? '' : ' disabled'}></td>` : ''}
+        ${o.showNote ? `<td><input class="form-control form-control-sm aa-col-remark" data-note type="text" value="${AA.esc(r.note || '')}" placeholder="Optional note"${o.canEdit ? '' : ' disabled'}></td>` : ''}
       </tr>`).join('');
       return `<div class="aa-table-wrap"><table class="table table-hover aa-table"><thead><tr><th>Roll</th><th>Student Name</th>
         ${o.showSection ? '<th>Section</th>' : ''}${o.showStatusBadge ? '<th>Status</th>' : ''}<th>${o.showStatusBadge ? 'Mark Attendance' : 'Attendance Status'}</th>${o.showNote ? '<th>Remark / Note</th>' : ''}</tr></thead>

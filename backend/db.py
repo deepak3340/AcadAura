@@ -74,11 +74,13 @@ def _ensure_pool() -> Any:
         from psycopg_pool import ConnectionPool
 
         min_size = max(1, int(os.getenv("DB_POOL_MIN") or "1"))
-        max_size = max(min_size, int(os.getenv("DB_POOL_MAX") or "8"))
+        max_size = max(min_size, int(os.getenv("DB_POOL_MAX") or "6"))
+        pool_timeout = max(5.0, float(os.getenv("DB_POOL_TIMEOUT") or "15"))
 
         kwargs: dict[str, Any] = {
             "row_factory": dict_row,
             "prepare_threshold": None,
+            "connect_timeout": 10,
         }
         if "sslmode=" not in db_url:
             kwargs["sslmode"] = "require"
@@ -87,6 +89,10 @@ def _ensure_pool() -> Any:
             conninfo=db_url,
             min_size=min_size,
             max_size=max_size,
+            timeout=pool_timeout,
+            max_lifetime=300.0,
+            max_idle=120.0,
+            check=ConnectionPool.check_connection,
             kwargs=kwargs,
             open=True,
         )
@@ -104,15 +110,52 @@ def _bootstrap_if_needed(conn: Any) -> None:
 
         schema_sql_path = MIGRATIONS_DIR / "001_acadaura_schema.sql"
         indexes_sql_path = MIGRATIONS_DIR / "003_performance_indexes.sql"
+        otp_sql_path = MIGRATIONS_DIR / "005_password_reset_otps.sql"
+        perf_v6_sql_path = MIGRATIONS_DIR / "006_performance_indexes.sql"
 
         with conn.cursor() as cur:
-            if schema_sql_path.exists():
-                cur.execute(schema_sql_path.read_text(encoding="utf-8"))
-            if indexes_sql_path.exists():
-                cur.execute(indexes_sql_path.read_text(encoding="utf-8"))
+            cur.execute(
+                """
+                SELECT
+                    to_regclass('public.users') IS NOT NULL AS has_users,
+                    to_regclass('public.password_reset_otps') IS NOT NULL AS has_otps,
+                    to_regclass('public.idx_audit_logs_action_target_ts') IS NOT NULL AS has_perf_v6
+                """
+            )
+            state = cur.fetchone() or {}
+            has_users = bool(state.get("has_users"))
+            has_otps = bool(state.get("has_otps"))
+            has_perf_v6 = bool(state.get("has_perf_v6"))
 
-            cur.execute("SELECT COUNT(*) AS cnt FROM public.school_settings WHERE id = 1")
-            if cur.fetchone()["cnt"] == 0:
+            if not has_users:
+                if schema_sql_path.exists():
+                    cur.execute(schema_sql_path.read_text(encoding="utf-8"))
+                if indexes_sql_path.exists():
+                    cur.execute(indexes_sql_path.read_text(encoding="utf-8"))
+                if otp_sql_path.exists():
+                    cur.execute(otp_sql_path.read_text(encoding="utf-8"))
+                if perf_v6_sql_path.exists():
+                    cur.execute(perf_v6_sql_path.read_text(encoding="utf-8"))
+            else:
+                if not has_otps and otp_sql_path.exists():
+                    cur.execute(otp_sql_path.read_text(encoding="utf-8"))
+                if not has_perf_v6:
+                    if indexes_sql_path.exists():
+                        cur.execute(indexes_sql_path.read_text(encoding="utf-8"))
+                    if perf_v6_sql_path.exists():
+                        cur.execute(perf_v6_sql_path.read_text(encoding="utf-8"))
+
+            cur.execute(
+                """
+                SELECT
+                    EXISTS (SELECT 1 FROM public.school_settings WHERE id = 1) AS has_school,
+                    EXISTS (SELECT 1 FROM public.weekly_offs) AS has_wo,
+                    EXISTS (SELECT 1 FROM public.academic_years) AS has_ay
+                """
+            )
+            seed_state = cur.fetchone() or {}
+
+            if not seed_state.get("has_school"):
                 cur.execute(
                     """
                     INSERT INTO public.school_settings (
@@ -135,8 +178,7 @@ def _bootstrap_if_needed(conn: Any) -> None:
                     ),
                 )
 
-            cur.execute("SELECT COUNT(*) AS cnt FROM public.weekly_offs")
-            if cur.fetchone()["cnt"] == 0:
+            if not seed_state.get("has_wo"):
                 cur.execute(
                     """
                     INSERT INTO public.weekly_offs (id, day_name, scope, is_active)
@@ -145,8 +187,7 @@ def _bootstrap_if_needed(conn: Any) -> None:
                     """
                 )
 
-            cur.execute("SELECT COUNT(*) AS cnt FROM public.academic_years")
-            if cur.fetchone()["cnt"] == 0:
+            if not seed_state.get("has_ay"):
                 cur.execute(
                     """
                     INSERT INTO public.academic_years (
@@ -160,8 +201,8 @@ def _bootstrap_if_needed(conn: Any) -> None:
 
             seed_pw = (os.getenv("SEED_PRINCIPAL_PASSWORD") or "").strip()
             if seed_pw:
-                cur.execute("SELECT COUNT(*) AS cnt FROM public.users")
-                if cur.fetchone()["cnt"] == 0:
+                cur.execute("SELECT EXISTS (SELECT 1 FROM public.users) AS has_any_user")
+                if not (cur.fetchone() or {}).get("has_any_user"):
                     p_uid = (os.getenv("SEED_PRINCIPAL_UID") or "PRIN01").strip().upper()
                     p_email = (
                         os.getenv("SEED_PRINCIPAL_EMAIL") or "principal@acadaura.school"

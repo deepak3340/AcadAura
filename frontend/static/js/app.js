@@ -96,10 +96,16 @@
       if (!id) { box.innerHTML = AA.alert('danger', 'Please enter your UID, registered mobile number, or email.'); return; }
       if (!pw) { box.innerHTML = AA.alert('danger', 'Please enter your password.'); return; }
       btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Signing in...';
+      box.innerHTML = '';
       const data = await AA.api('/api/auth/login', { method: 'POST', body: { identifier: id, password: pw } });
       if (!data.success || !data.token || !data.user) {
         btn.disabled = false; btn.textContent = 'Sign In';
-        box.innerHTML = AA.alert('danger', data.error || (data.network ? 'Unable to connect to authentication server. Please retry.' : 'Invalid credentials. Please check your details.'));
+        const fallback = data.timeout
+          ? 'Server response timed out. Please retry.'
+          : data.network
+            ? 'Unable to reach the server. Check your connection and retry.'
+            : 'Invalid credentials. Please check your details.';
+        box.innerHTML = AA.alert('danger', data.error || fallback);
         return;
       }
       AA.setToken(data.token);
@@ -109,6 +115,7 @@
       renderShell();
     };
     setTimeout(() => $('#login-identifier') && $('#login-identifier').focus(), 50);
+    if (AA.warmup) AA.warmup();
   }
   AA.renderLogin = renderLogin;
 
@@ -121,14 +128,20 @@
 
   /* -------------------------------------------------------------- shell */
   function renderShell() {
+    closeMobileNav();
     const u = AA.state.user;
     const nav = NAV[roleKey()];
     document.getElementById('app').innerHTML = `
       <div class="aa-shell">
-        <div class="aa-scrim" id="aa-scrim"></div>
-        <aside class="aa-sidebar" id="aa-sidebar">
-          <div class="aa-brand"><div class="aa-brand-icon"><i class="bi bi-mortarboard-fill"></i></div>
-            <div><div class="t1">AcadAura</div><div class="t2">${u.role === 'principal' ? 'Principal Console' : 'Teacher Portal'}</div></div></div>
+        <div class="aa-scrim" id="aa-scrim" aria-hidden="true"></div>
+        <aside class="aa-sidebar" id="aa-sidebar" aria-label="Main navigation">
+          <div class="aa-brand justify-content-between">
+            <div class="d-flex align-items-center gap-2 min-w-0">
+              <div class="aa-brand-icon"><i class="bi bi-mortarboard-fill"></i></div>
+              <div class="min-w-0"><div class="t1">AcadAura</div><div class="t2">${u.role === 'principal' ? 'Principal Console' : 'Teacher Portal'}</div></div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-light d-lg-none border-0" id="close-nav-btn" aria-label="Close navigation"><i class="bi bi-x-lg"></i></button>
+          </div>
           <nav class="aa-nav"><div class="lbl">Workspace</div>
             ${nav.map((n) => `<button type="button" data-nav="${n.id}"><i class="bi bi-${n.icon}"></i><span>${n.label}</span></button>`).join('')}</nav>
           <div class="aa-side-user"><div class="n">${AA.esc(u.fullName)}</div>
@@ -137,14 +150,14 @@
         </aside>
         <div class="aa-main">
           <header class="aa-topbar">
-            <div class="d-flex align-items-center gap-2 min-w-0">
-              <button class="btn btn-light d-lg-none" id="menu-btn" aria-label="Open navigation"><i class="bi bi-list fs-5"></i></button>
+            <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
+              <button class="btn btn-light d-lg-none flex-shrink-0" id="menu-btn" aria-label="Open navigation" aria-expanded="false" aria-controls="aa-sidebar"><i class="bi bi-list fs-5"></i></button>
               <div class="min-w-0"><h1 id="aa-title" class="text-truncate"></h1><div class="sub text-truncate" id="aa-school"></div></div>
             </div>
-            <div class="d-flex align-items-center gap-2 flex-shrink-0">
+            <div class="d-flex align-items-center gap-1 gap-sm-2 flex-shrink-0">
               <span id="aa-ay"></span>
               <span class="d-none d-md-inline-flex align-items-center gap-1 small text-secondary"><i class="bi bi-calendar3"></i>${new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(new Date())}</span>
-              <button class="btn btn-light d-flex align-items-center gap-2 py-1" id="profile-btn" title="Account Profile">
+              <button class="btn btn-light d-flex align-items-center gap-2 py-1" id="profile-btn" title="Account Profile" aria-label="Account Profile">
                 <span class="aa-avatar" id="aa-avatar"></span>
                 <span class="text-start d-none d-xl-block lh-sm"><span class="d-block fw-bold small" id="aa-uname"></span><span class="d-block text-secondary" style="font-size:.7rem" id="aa-urole"></span></span>
               </button>
@@ -159,7 +172,8 @@
       const b = e.target.closest('[data-nav]');
       if (b) { AA.navigate(b.dataset.nav); closeMobileNav(); }
     });
-    $('#menu-btn').onclick = () => { $('#aa-sidebar').classList.add('open'); $('#aa-scrim').classList.add('open'); };
+    $('#menu-btn').onclick = openMobileNav;
+    $('#close-nav-btn').onclick = closeMobileNav;
     $('#aa-scrim').onclick = closeMobileNav;
     $('#profile-btn').onclick = openProfile;
     $('#side-logout').onclick = confirmLogout;
@@ -167,7 +181,31 @@
     startInactivity();
     renderView();
   }
-  function closeMobileNav() { const s = $('#aa-sidebar'); if (s) { s.classList.remove('open'); $('#aa-scrim').classList.remove('open'); } }
+  function openMobileNav() {
+    const s = $('#aa-sidebar'), sc = $('#aa-scrim'), mb = $('#menu-btn');
+    if (s) s.classList.add('open');
+    if (sc) sc.classList.add('open');
+    if (mb) mb.setAttribute('aria-expanded', 'true');
+    document.body.classList.add('aa-drawer-open');
+  }
+  function closeMobileNav() {
+    const s = $('#aa-sidebar'), sc = $('#aa-scrim'), mb = $('#menu-btn');
+    if (s) s.classList.remove('open');
+    if (sc) sc.classList.remove('open');
+    if (mb) mb.setAttribute('aria-expanded', 'false');
+    document.body.classList.remove('aa-drawer-open');
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.body.classList.contains('aa-drawer-open')) {
+      closeMobileNav();
+    }
+  });
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(min-width: 992px)');
+    const onMq = (ev) => { if (ev.matches) closeMobileNav(); };
+    if (mq.addEventListener) mq.addEventListener('change', onMq);
+    else if (mq.addListener) mq.addListener(onMq);
+  }
 
   function updateChrome() {
     const u = AA.state.user; if (!u || !$('#aa-title')) return;
@@ -259,6 +297,7 @@
   /* ------------------------------------------------------------- logout */
   async function doLogout() {
     stopInactivity();
+    closeMobileNav();
     if (AA.getToken()) { try { await AA.api('/api/auth/logout', { method: 'POST', body: {} }); } catch (e) { /* ignore */ } }
     document.querySelectorAll('.modal.show').forEach((m) => { try { bootstrap.Modal.getInstance(m).hide(); } catch (e) { /* ignore */ } });
     AA.setToken(null); AA.state.user = null; AA.state.activeYear = null; AA.clearCache();
@@ -279,7 +318,7 @@
     const u = AA.state.user; const s = AA.state.school; const isP = u.role === 'principal';
     const m = AA.modal({
       title: isP ? 'Principal & School Profile' : 'Teacher Profile', subtitle: `UID: ${u.uid} \u2022 ${isP ? 'PRINCIPAL' : 'TEACHER'}`, icon: 'person-circle', size: 'lg',
-      body: `<div class="d-flex gap-2 mb-3">
+      body: `<div class="d-flex flex-wrap gap-2 mb-3">
           <button type="button" class="btn btn-outline-secondary btn-sm" data-pw><i class="bi bi-key me-1"></i>Change Password</button>
           <button type="button" class="btn btn-outline-secondary btn-sm" data-sessions><i class="bi bi-display me-1"></i>Active Sessions</button></div>
         <form id="profile-form"><div class="row g-3">

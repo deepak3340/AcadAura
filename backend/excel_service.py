@@ -85,6 +85,36 @@ def compute_column_widths(
     return widths
 
 
+def normalize_table_with_pandas(
+    header: list[str], data_rows: list[list[Any]]
+) -> tuple[list[str], list[list[Any]]]:
+    """Normalize tabular report rows using Pandas when available, preserving safe_cell values."""
+    safe_headers = [safe_cell(h) for h in header]
+    if not data_rows:
+        return safe_headers, []
+
+    col_count = len(header)
+    padded_rows = [
+        list(row[:col_count]) + [""] * max(0, col_count - len(row))
+        for row in data_rows
+    ]
+
+    try:
+        import pandas as pd
+
+        df = pd.DataFrame(padded_rows, columns=list(range(col_count)))
+        normalized_rows = [
+            [
+                "" if pd.isna(val) else safe_cell(val.item() if hasattr(val, "item") else val)
+                for val in row
+            ]
+            for row in df.itertuples(index=False, name=None)
+        ]
+        return safe_headers, normalized_rows
+    except ImportError:
+        return safe_headers, [[safe_cell(v) for v in row] for row in padded_rows]
+
+
 def build_register_workbook(
     *,
     sheet_title: str,
@@ -105,13 +135,15 @@ def build_register_workbook(
     for row in preamble:
         ws.append([safe_cell(v) for v in row])
 
-    # 2. Header row
+    # 2. Normalize tabular headers & rows via Pandas before OpenPyXL layout/styling
+    safe_headers, normalized_rows = normalize_table_with_pandas(header, data_rows)
+
     header_row_idx = len(preamble) + 1
-    ws.append([safe_cell(h) for h in header])
+    ws.append(safe_headers)
 
     # 3. Data rows (never merged)
-    for r in data_rows:
-        ws.append([safe_cell(v) for v in r])
+    for r in normalized_rows:
+        ws.append(r)
 
     # 4. Spacer + single-cell legend row so narrow day columns never clip legend text
     ws.append([])

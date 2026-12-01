@@ -35,22 +35,22 @@
         if (S.type === 'student') {
           const cls = S.classes.find((c) => c.id === S.classId);
           box.innerHTML = `<div class="aa-card mb-3"><div class="row g-3 align-items-end">
-            <div class="col-6 col-lg"><label class="form-label">Academic Year</label><select class="form-select form-select-sm" data-k="ayId">${S.years.map((y) => `<option value="${y.id}"${y.id === S.ayId ? ' selected' : ''}>${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
-            <div class="col-6 col-lg"><label class="form-label">Report Period</label><select class="form-select form-select-sm" data-k="stuMode">${[['daily', 'Daily'], ['monthly', 'Monthly Register'], ['annual', 'Annual Academic Year']].map(([v, l]) => `<option value="${v}"${v === S.stuMode ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-            <div class="col-6 col-lg"><label class="form-label">Class</label><select class="form-select form-select-sm" data-k="classId">${AA.options(S.classes, S.classId)}</select></div>
-            <div class="col-6 col-lg"><label class="form-label">Section</label><select class="form-select form-select-sm" data-k="section"><option value="all">All Sections</option>${((cls && cls.sections) || []).map((s) => `<option value="${AA.esc(s)}"${s === S.section ? ' selected' : ''}>Section ${AA.esc(s)}</option>`).join('')}</select></div>
-            ${S.stuMode === 'daily' ? `<div class="col-12 col-lg"><label class="form-label">Date</label><input class="form-control form-control-sm" type="date" data-k="stuDate" value="${AA.esc(S.stuDate)}"></div>` :
-              S.stuMode === 'monthly' ? `<div class="col-6 col-lg"><label class="form-label">Month</label><select class="form-select form-select-sm" data-k="stuMonth" data-num>${monthOptions(S.stuMonth, true)}</select></div>
-                <div class="col-6 col-lg"><label class="form-label">Year</label><input class="form-control form-control-sm" type="number" data-k="stuYear" data-num value="${S.stuYear}"></div>` :
+            <div class="col-12 col-sm-6 col-lg"><label class="form-label">Academic Year</label><select class="form-select form-select-sm" data-k="ayId">${S.years.map((y) => `<option value="${y.id}"${y.id === S.ayId ? ' selected' : ''}>${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
+            <div class="col-12 col-sm-6 col-lg"><label class="form-label">Report Period</label><select class="form-select form-select-sm" data-k="stuMode">${[['daily', 'Daily'], ['monthly', 'Monthly Register'], ['annual', 'Annual Academic Year']].map(([v, l]) => `<option value="${v}"${v === S.stuMode ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+            <div class="col-12 col-sm-6 col-lg"><label class="form-label">Class</label><select class="form-select form-select-sm" data-k="classId">${AA.options(S.classes, S.classId)}</select></div>
+            <div class="col-12 col-sm-6 col-lg"><label class="form-label">Section</label><select class="form-select form-select-sm" data-k="section"><option value="all">All Sections</option>${((cls && cls.sections) || []).map((s) => `<option value="${AA.esc(s)}"${s === S.section ? ' selected' : ''}>Section ${AA.esc(s)}</option>`).join('')}</select></div>
+            ${S.stuMode === 'daily' ? `<div class="col-12 col-sm-6 col-lg"><label class="form-label">Date</label><input class="form-control form-control-sm" type="date" data-k="stuDate" value="${AA.esc(S.stuDate)}"></div>` :
+              S.stuMode === 'monthly' ? `<div class="col-12 col-sm-6 col-lg"><label class="form-label">Month</label><select class="form-select form-select-sm" data-k="stuMonth" data-num>${monthOptions(S.stuMonth, true)}</select></div>
+                <div class="col-12 col-sm-6 col-lg"><label class="form-label">Year</label><input class="form-control form-control-sm" type="number" data-k="stuYear" data-num value="${S.stuYear}"></div>` :
               `<div class="col-12 col-lg small text-secondary">Full Session (<span id="ann-days">${S.stuDays}</span> working days)</div>`}
           </div></div>`;
         } else {
           box.innerHTML = `<div class="aa-card mb-3"><div class="row g-3 align-items-end">
-            <div class="col-6 col-lg"><label class="form-label">Report Period</label><select class="form-select form-select-sm" data-k="staffMode"><option value="monthly"${S.staffMode === 'monthly' ? ' selected' : ''}>Monthly Register</option><option value="daily"${S.staffMode === 'daily' ? ' selected' : ''}>Daily Summary</option></select></div>
-            <div class="col-6 col-lg"><label class="form-label">Staff Filter</label><select class="form-select form-select-sm" data-k="staffId"><option value="all">All Active Teachers</option>${S.staff.map((s) => `<option value="${s.id}"${s.id === S.staffId ? ' selected' : ''}>${AA.esc(s.fullName)} (${AA.esc(s.uid)})</option>`).join('')}</select></div>
-            ${S.staffMode === 'daily' ? `<div class="col-12 col-lg"><label class="form-label">Date</label><input class="form-control form-control-sm" type="date" data-k="staffDate" value="${AA.esc(S.staffDate)}"></div>` :
-              `<div class="col-6 col-lg"><label class="form-label">Month</label><select class="form-select form-select-sm" data-k="staffMonth" data-num>${monthOptions(S.staffMonth, false)}</select></div>
-               <div class="col-6 col-lg"><label class="form-label">Year</label><input class="form-control form-control-sm" type="number" data-k="staffYear" data-num value="${S.staffYear}"></div>`}
+            <div class="col-12 col-sm-6 col-lg"><label class="form-label">Report Period</label><select class="form-select form-select-sm" data-k="staffMode"><option value="monthly"${S.staffMode === 'monthly' ? ' selected' : ''}>Monthly Register</option><option value="daily"${S.staffMode === 'daily' ? ' selected' : ''}>Daily Summary</option></select></div>
+            <div class="col-12 col-sm-6 col-lg"><label class="form-label">Staff Filter</label><select class="form-select form-select-sm" data-k="staffId"><option value="all">All Active Teachers</option>${S.staff.map((s) => `<option value="${s.id}"${s.id === S.staffId ? ' selected' : ''}>${AA.esc(s.fullName)} (${AA.esc(s.uid)})</option>`).join('')}</select></div>
+            ${S.staffMode === 'daily' ? `<div class="col-12 col-sm-6 col-lg"><label class="form-label">Date</label><input class="form-control form-control-sm" type="date" data-k="staffDate" value="${AA.esc(S.staffDate)}"></div>` :
+              `<div class="col-12 col-sm-6 col-lg"><label class="form-label">Month</label><select class="form-select form-select-sm" data-k="staffMonth" data-num>${monthOptions(S.staffMonth, false)}</select></div>
+               <div class="col-12 col-sm-6 col-lg"><label class="form-label">Year</label><input class="form-control form-control-sm" type="number" data-k="staffYear" data-num value="${S.staffYear}"></div>`}
           </div></div>`;
         }
       }
@@ -80,12 +80,17 @@
 
       function drawResults(res) {
         const box = $('#results');
-        if (res && !res.success && res.error) { box.innerHTML = AA.alert('danger', res.error); return; }
+        if (res && !res.success && res.error) {
+          box.innerHTML = AA.errorRetry(res.error);
+          const rb = box.querySelector('[data-retry]');
+          if (rb) rb.onclick = () => load();
+          return;
+        }
         if (S.type === 'student') {
           box.innerHTML = `<div class="aa-card p-0"><div class="p-3 border-bottom d-flex flex-wrap justify-content-between gap-2"><strong class="small">Student Attendance Summary (${S.stuRows.length} student(s))</strong>
             <span class="small text-secondary">Applicable School Working Days: <strong>${S.stuDays}</strong> &bull; Not Marked is reported separately from Absent</span></div>
             ${S.stuRows.length === 0 ? AA.empty('journal-x', 'No enrollment records found for this filter.') :
-              `<div class="table-responsive"><table class="table table-hover aa-table"><thead><tr><th>Roll</th><th>Student Name</th><th>Section</th><th>Present</th><th>Absent</th><th>Leave</th><th>Not Marked</th><th>Attendance %</th></tr></thead><tbody>
+              `<div class="aa-table-wrap border-0 rounded-0"><table class="table table-hover aa-table"><thead><tr><th>Roll</th><th>Student Name</th><th>Section</th><th>Present</th><th>Absent</th><th>Leave</th><th>Not Marked</th><th>Attendance %</th></tr></thead><tbody>
               ${S.stuRows.map((r) => `<tr><td class="mono">${AA.esc(r.rollNo)}</td><td class="fw-semibold">${AA.esc(r.studentName)}</td><td>${AA.esc(r.sectionName || '-')}</td>
                 <td class="text-success fw-semibold">${r.presentDays}</td><td class="text-danger fw-semibold">${r.absentDays}</td><td class="text-warning-emphasis fw-semibold">${r.leaveDays}</td>
                 <td class="text-secondary">${r.notMarkedDays}</td><td><strong>${r.attendancePercentage}%</strong></td></tr>`).join('')}</tbody></table></div>`}</div>`;
@@ -94,7 +99,7 @@
             <div class="aa-card p-0"><div class="p-3 border-bottom d-flex flex-wrap justify-content-between gap-2"><strong class="small">Staff Attendance &amp; Payable Days (${S.staffRows.length})</strong>
             <span class="small text-secondary">Staff Working Days: <strong>${S.staffDays}</strong></span></div>
             ${S.staffRows.length === 0 ? AA.empty('people', 'No active staff records found.') :
-              `<div class="table-responsive"><table class="table table-hover aa-table"><thead><tr><th>UID</th><th>Teacher</th><th>Present</th><th>Absent</th><th>Paid L</th><th>Unpaid L</th><th>Half Days</th><th>Not Marked</th><th>Payable Days</th></tr></thead><tbody>
+              `<div class="aa-table-wrap border-0 rounded-0"><table class="table table-hover aa-table"><thead><tr><th>UID</th><th>Teacher</th><th>Present</th><th>Absent</th><th>Paid L</th><th>Unpaid L</th><th>Half Days</th><th>Not Marked</th><th>Payable Days</th></tr></thead><tbody>
               ${S.staffRows.map((r) => `<tr><td class="mono">${AA.esc(r.uid)}</td><td class="fw-semibold">${AA.esc(r.fullName)}</td><td class="text-success fw-semibold">${r.presentDays}</td><td class="text-danger fw-semibold">${r.absentDays}</td>
                 <td>${r.paidLeaveDays}</td><td>${r.unpaidLeaveDays}</td><td>${r.halfDayPresentDays + r.halfDayPaidLeaveDays + r.halfDayUnpaidLeaveDays}</td><td class="text-secondary">${r.notMarkedDays}</td><td><strong>${r.payableDays}</strong></td></tr>`).join('')}</tbody></table></div>`}</div>`;
         }

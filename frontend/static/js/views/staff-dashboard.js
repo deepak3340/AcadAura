@@ -6,7 +6,12 @@
     async render(ctx) {
       const res = await AA.get('/api/dashboard/teacher');
       if (!ctx.alive()) return;
-      if (!res.success) { ctx.el.innerHTML = AA.alert('danger', res.error || 'Failed to load teacher dashboard.'); return; }
+      if (!res.success) {
+        ctx.el.innerHTML = AA.errorRetry(res.error || 'Failed to load teacher dashboard.');
+        const retryBtn = ctx.el.querySelector('[data-retry]');
+        if (retryBtn) retryBtn.onclick = () => AA.refreshView();
+        return;
+      }
       const d = res;
       const classes = d.assignedClasses || [];
       const totalStudents = classes.reduce((s, c) => s + (c.totalStudents || 0), 0);
@@ -38,12 +43,12 @@
         <div class="row g-3 mb-3">
           ${AA.stat('Assigned Classes', classes.length, 'layers', 'primary', `${totalStudents} active students assigned`)}
           ${AA.stat('Marked Today', `${totalMarked} / ${totalStudents}`, 'check-circle', 'success', `Not Marked: ${Math.max(0, totalStudents - totalMarked)}`)}
-          <div class="col-6 col-lg-3"><div class="aa-card h-100"><div class="aa-stat-label">My Status Today</div>
+          <div class="col-12 col-sm-6 col-lg-3"><div class="aa-card h-100"><div class="aa-stat-label">My Status Today</div>
             <div class="mt-2">${AA.badge(my.label, my.variant)}</div><div class="aa-stat-sub mt-1">${AA.esc(d.today)}</div></div></div>
           ${AA.stat('My Month Payable Days', month.payableDays ?? 0, 'clipboard-data', 'info', `Out of ${month.workingDays ?? 0} working days (Policy Weight)`)}
         </div>
         <div class="aa-card">
-          <div class="d-flex justify-content-between align-items-start mb-3">
+          <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
             <div><h3 class="aa-card-title">My Assigned Classes &amp; Daily Progress</h3><div class="aa-card-sub">Only classes with an active effective-date assignment for today (${AA.esc(d.today)}) appear here.</div></div>
             <button type="button" class="btn btn-sm btn-outline-primary" ${AA.goAttr('attendance', { tab: 'classes' })}>View Rosters <i class="bi bi-arrow-right"></i></button></div>
           ${classes.length === 0 ? AA.empty('journal-x', 'No classes are currently assigned to your account for today.', 'Contact the Principal if you need class assignments configured.') :

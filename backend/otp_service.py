@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -29,22 +30,45 @@ MAX_REQUESTS_PER_IP = 10
 MAX_VERIFY_PER_IP = 20
 
 _buckets: dict[str, list[float]] = {}
+_buckets_lock = threading.Lock()
+
+
+def _prune_buckets_locked(now_ts: float) -> None:
+    if len(_buckets) <= 500:
+        return
+    for key in list(_buckets.keys()):
+        arr = [t for t in _buckets[key] if now_ts - t < WINDOW_SEC]
+        if arr:
+            _buckets[key] = arr
+        else:
+            _buckets.pop(key, None)
 
 
 def _is_limited(key: str, max_count: int, now_ts: float) -> bool:
-    arr = [t for t in _buckets.get(key, []) if now_ts - t < WINDOW_SEC]
-    _buckets[key] = arr
-    return len(arr) >= max_count
+    with _buckets_lock:
+        arr = [t for t in _buckets.get(key, []) if now_ts - t < WINDOW_SEC]
+        if arr:
+            _buckets[key] = arr
+        else:
+            _buckets.pop(key, None)
+        return len(arr) >= max_count
 
 
 def _record(key: str, now_ts: float) -> None:
-    arr = [t for t in _buckets.get(key, []) if now_ts - t < WINDOW_SEC]
-    arr.append(now_ts)
-    _buckets[key] = arr
+    with _buckets_lock:
+        _prune_buckets_locked(now_ts)
+        arr = [t for t in _buckets.get(key, []) if now_ts - t < WINDOW_SEC]
+        arr.append(now_ts)
+        _buckets[key] = arr
 
 
 def _get_hmac_secret() -> str:
-    secret = (os.getenv("OTP_HMAC_SECRET") or os.getenv("SESSION_SECRET") or "").strip()
+    secret = (
+        os.getenv("OTP_HMAC_SECRET")
+        or os.getenv("SESSION_SECRET")
+        or os.getenv("FLASK_SECRET_KEY")
+        or ""
+    ).strip()
     if secret:
         return secret
     return hashlib.sha256(os.getcwd().encode("utf-8")).hexdigest()

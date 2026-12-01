@@ -18,10 +18,15 @@
         body.innerHTML = AA.skeleton(4);
         const res = await AA.get('/api/teacher/my-attendance', { year, month });
         if (!ctx.alive()) return;
-        if (!res.success) { body.innerHTML = AA.alert('danger', res.error || 'Failed to load your attendance summary.'); return; }
+        if (!res.success) {
+          body.innerHTML = AA.errorRetry(res.error || 'Failed to load your attendance summary.');
+          const rb = body.querySelector('[data-retry]');
+          if (rb) rb.onclick = () => load();
+          return;
+        }
         ctx.el.querySelector('#sum-note').innerHTML = res.policyNote ? `<div class="alert alert-info py-2 small"><i class="bi bi-info-circle me-2"></i>${AA.esc(res.policyNote)}</div>` : '';
         const s = res.summary;
-        const metric = (label, value, cls) => `<div class="col-6 col-md"><div class="aa-card h-100"><div class="aa-stat-label">${label}</div><div class="aa-stat-value ${cls || ''}">${value}</div></div></div>`;
+        const metric = (label, value, cls) => `<div class="col-6 col-sm-4 col-md"><div class="aa-card h-100"><div class="aa-stat-label">${label}</div><div class="aa-stat-value ${cls || ''}">${value}</div></div></div>`;
         body.innerHTML = `
           <div class="row g-3 mb-3">
             ${metric('Working Days', s.workingDays)}${metric('Present', s.presentDays, 'text-success')}${metric('Absent', s.absentDays, 'text-danger')}
@@ -31,7 +36,7 @@
             <span>Half-Day Present: <strong>${s.halfDayPresentDays}</strong></span><span>Half-Day Paid Leave: <strong>${s.halfDayPaidLeaveDays}</strong></span>
             <span>Half-Day Unpaid Leave: <strong>${s.halfDayUnpaidLeaveDays}</strong></span><span>Not Marked (Excluded from Absent): <strong>${s.notMarkedDays}</strong></span></div>
           <div class="aa-card p-0"><div class="p-3 border-bottom"><h3 class="aa-card-title"><i class="bi bi-calendar3 me-2 text-primary"></i>Daily Attendance Register &mdash; ${AA.MONTHS[month - 1]} ${year}</h3></div>
-            <div class="table-responsive"><table class="table table-hover aa-table"><thead><tr><th>Date</th><th>Calendar Status</th><th>Attendance Status</th><th>Remarks</th></tr></thead><tbody>
+            <div class="aa-table-wrap border-0 rounded-0"><table class="table table-hover aa-table"><thead><tr><th>Date</th><th>Calendar Status</th><th>Attendance Status</th><th>Remarks</th></tr></thead><tbody>
             ${(res.days || []).map((d) => { const b = DAY_STATUS[d.status] || DAY_STATUS.not_marked;
               return `<tr><td class="mono small">${AA.esc(d.date)}</td><td>${d.isWorkingDay ? 'Working Day' : AA.esc(d.calendarReason)}</td><td>${AA.badge(b.label, b.variant)}</td><td>${AA.esc(d.remarks || '-')}</td></tr>`; }).join('')}
             </tbody></table></div></div>`;
@@ -41,8 +46,8 @@
         <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
           <div><h2 class="aa-card-title fs-6"><i class="bi bi-clipboard-data me-2 text-primary"></i>My Monthly Staff Attendance &amp; Payable Days</h2>
             <div class="aa-card-sub">Personal attendance log marked by the Principal for the selected calendar month.</div></div>
-          <div class="d-flex gap-2"><select class="form-select form-select-sm" id="sum-month">${AA.MONTHS.map((m, i) => `<option value="${i + 1}"${i + 1 === month ? ' selected' : ''}>${m}</option>`).join('')}</select>
-            <select class="form-select form-select-sm" id="sum-year">${[t[0] - 1, t[0], t[0] + 1].map((y) => `<option${y === year ? ' selected' : ''}>${y}</option>`).join('')}</select></div>
+          <div class="d-flex flex-wrap gap-2"><select class="form-select form-select-sm w-auto" id="sum-month">${AA.MONTHS.map((m, i) => `<option value="${i + 1}"${i + 1 === month ? ' selected' : ''}>${m}</option>`).join('')}</select>
+            <select class="form-select form-select-sm w-auto" id="sum-year">${[t[0] - 1, t[0], t[0] + 1].map((y) => `<option${y === year ? ' selected' : ''}>${y}</option>`).join('')}</select></div>
         </div><div id="sum-note"></div><div id="sum-body"></div>`;
       ctx.el.querySelector('#sum-month').onchange = (e) => { month = +e.target.value; load(); };
       ctx.el.querySelector('#sum-year').onchange = (e) => { year = +e.target.value; load(); };
@@ -58,7 +63,7 @@
         <div id="acct-msg"></div>
         <div class="row g-3">
           <div class="col-lg-6"><form class="aa-card" id="acct-profile">
-            <div class="d-flex justify-content-between align-items-center mb-3"><h3 class="aa-card-title"><i class="bi bi-person-check me-2 text-primary"></i>My Profile Information</h3>
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3"><h3 class="aa-card-title"><i class="bi bi-person-check me-2 text-primary"></i>My Profile Information</h3>
               <span class="badge text-bg-light mono">UID: ${AA.esc(u.uid)}</span></div>
             <div class="mb-3"><label class="form-label">Full Name</label><input class="form-control" name="fullName" required value="${AA.esc(u.fullName)}"></div>
             <div class="mb-3"><label class="form-label">Mobile Number</label><input class="form-control" type="tel" name="mobile" required value="${AA.esc(u.mobile)}"></div>
@@ -71,7 +76,7 @@
               <div class="mb-3"><label class="form-label">New Password (8+ chars, letters + numbers)</label><input class="form-control" type="password" name="n1" autocomplete="new-password" required></div>
               <div class="mb-3"><label class="form-label">Confirm New Password</label><input class="form-control" type="password" name="n2" autocomplete="new-password" required></div>
               <button class="btn btn-primary" type="submit"><i class="bi bi-key me-1"></i>Update Password</button></form>
-            <div class="aa-card d-flex justify-content-between align-items-center gap-3"><div><h4 class="fs-6 fw-bold mb-1">Active Device Sessions</h4>
+            <div class="aa-card d-flex flex-wrap justify-content-between align-items-center gap-2"><div><h4 class="fs-6 fw-bold mb-1">Active Device Sessions</h4>
               <div class="small text-secondary">Review active sign-ins or log out across all devices.</div></div>
               <button class="btn btn-outline-secondary" id="acct-sessions"><i class="bi bi-display me-1"></i>Manage Sessions</button></div>
           </div></div>`;

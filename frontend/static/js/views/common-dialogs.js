@@ -170,8 +170,8 @@
         sub = parts.join(' • ');
       }
       const label = type === 'staff' ? `${name} (UID: ${item.uid})` : name;
-      return `<div class="d-flex justify-content-between align-items-center border rounded-3 p-2 mb-2" data-type="${type}" data-id="${AA.esc(item.id)}" data-name="${AA.esc(name)}">
-        <div class="min-w-0 me-2"><div class="fw-semibold small text-truncate">${AA.esc(label)}</div><div class="small text-secondary text-truncate">${AA.esc(sub)}</div></div>
+      return `<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border rounded-3 p-2 mb-2" data-type="${type}" data-id="${AA.esc(item.id)}" data-name="${AA.esc(name)}">
+        <div class="min-w-0 flex-grow-1"><div class="fw-semibold small text-truncate">${AA.esc(label)}</div><div class="small text-secondary text-truncate">${AA.esc(sub)}</div></div>
         <div class="d-flex gap-1 flex-shrink-0"><button class="btn btn-sm btn-outline-primary" data-restore><i class="bi bi-arrow-counterclockwise me-1"></i>Restore</button>
         <button class="btn btn-sm btn-outline-danger" data-del title="Permanent Delete"><i class="bi bi-trash"></i></button></div></div>`;
     }
@@ -185,7 +185,7 @@
       const hasNoSection = selectedClass && selectedClass !== '__unenrolled__' && data.students.some((s) => s.classId === selectedClass && !s.sectionName);
 
       const studentFilterBar = tab === 'students' ? `<div class="row g-2 align-items-end mb-3">
-        <div class="col-sm-5">
+        <div class="col-12 col-sm-5">
           <label class="form-label small text-secondary mb-1">Class</label>
           <select class="form-select form-select-sm" data-arch-class>
             <option value="">All Classes (${data.students.length})</option>
@@ -196,7 +196,7 @@
             ${hasUnenrolled ? `<option value="__unenrolled__"${selectedClass === '__unenrolled__' ? ' selected' : ''}>Unenrolled (${data.students.filter((s) => !s.classId).length})</option>` : ''}
           </select>
         </div>
-        <div class="col-sm-4">
+        <div class="col-12 col-sm-4">
           <label class="form-label small text-secondary mb-1">Section</label>
           <select class="form-select form-select-sm" data-arch-sec${!selectedClass || selectedClass === '__unenrolled__' ? ' disabled' : ''}>
             <option value="">All Sections</option>
@@ -204,7 +204,7 @@
             ${hasNoSection ? `<option value="__none__"${selectedSection === '__none__' ? ' selected' : ''}>No Section</option>` : ''}
           </select>
         </div>
-        <div class="col-sm-3 text-sm-end">
+        <div class="col-12 col-sm-3 text-sm-end">
           ${visible.length > 0 ? `<button type="button" class="btn btn-danger btn-sm w-100" data-del-all><i class="bi bi-trash3 me-1"></i>Delete All (${visible.length})</button>` : ''}
         </div>
       </div>` : (visible.length > 0 ? `<div class="d-flex justify-content-end mb-2">

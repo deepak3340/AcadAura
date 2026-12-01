@@ -25,7 +25,12 @@
       };
 
       async function loadMaster() {
-        const [ayRes, clsRes, stfRes, asgRes] = await Promise.all([AA.get('/api/academic-years'), AA.get('/api/classes'), AA.get('/api/staff'), AA.get('/api/assignments')]);
+        const [ayRes, clsRes, stfRes, asgRes] = await Promise.all([
+          AA.get('/api/academic-years', null, { ttl: 30000 }),
+          AA.get('/api/classes', null, { ttl: 30000 }),
+          AA.get('/api/staff', null, { ttl: 30000 }),
+          AA.get('/api/assignments', null, { ttl: 30000 }),
+        ]);
         if (ayRes.success) {
           S.years = ayRes.academicYears || [];
           const active = S.years.find((y) => y.status === 'active') || S.years[0];
@@ -45,30 +50,41 @@
       await Promise.all([loadMaster().then(loadStudents)]);
       if (!ctx.alive()) return;
 
-      ctx.el.innerHTML = `<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1"><div id="tabs" class="flex-grow-1"></div><div id="head-action" class="mb-3"></div></div><div id="tab-body"></div>`;
+      ctx.el.innerHTML = `<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1"><div id="tabs" class="flex-grow-1 min-w-0"></div><div id="head-action" class="mb-3"></div></div><div id="tab-body"></div>`;
+      const tabsEl = ctx.el.querySelector('#tabs');
       const body = ctx.el.querySelector('#tab-body');
       const classById = (id) => S.classes.find((c) => c.id === id);
 
-      function drawHead() {
-        ctx.el.querySelector('#tabs').innerHTML = AA.tabs(TABS, S.tab);
+      function drawHead(syncScroll) {
+        AA.updateTabs(tabsEl, TABS, S.tab, 'data-tab', syncScroll);
         const act = ctx.el.querySelector('#head-action');
         const label = { students: 'Add Student', staff: 'Add Teacher', assignments: 'Assign Teacher' }[S.tab];
         act.innerHTML = label ? `<button class="btn btn-primary btn-sm" id="head-btn"><i class="bi bi-plus-lg me-1"></i>${label}</button>` : '';
         const b = act.querySelector('#head-btn');
         if (b) b.onclick = () => ({ students: () => studentModal(null), staff: () => staffModal(null), assignments: assignModal })[S.tab]();
       }
-      ctx.el.querySelector('#tabs').addEventListener('click', (e) => {
+      function selectTab(nextId, dir) {
+        if (!nextId || nextId === S.tab || !TABS.some((t) => t.id === nextId)) return;
+        const prevIdx = TABS.findIndex((t) => t.id === S.tab);
+        const nextIdx = TABS.findIndex((t) => t.id === nextId);
+        S.tab = nextId;
+        drawHead(true);
+        AA.animateTabPanel(body, dir || (nextIdx >= prevIdx ? 1 : -1));
+        draw();
+      }
+      tabsEl.addEventListener('click', (e) => {
         const b = e.target.closest('[data-tab]'); if (!b) return;
-        S.tab = b.dataset.tab; drawHead(); draw();
+        selectTab(b.dataset.tab);
       });
+      AA.bindTabSwipe({ el: body, tabsEl, tabs: TABS, getActive: () => S.tab, onSelect: selectTab, ctx });
 
       /* ----------------------------------------------------------- students */
       function drawStudents() {
         const fc = classById(S.classFilter);
         body.innerHTML = `<div class="aa-card mb-3"><div class="row g-2">
-            <div class="col-lg-4"><div class="input-group input-group-sm"><span class="input-group-text bg-white"><i class="bi bi-search"></i></span><input class="form-control" id="stu-search" placeholder="Search name, roll, adm no..." value="${AA.esc(S.search)}"></div></div>
-            <div class="col-6 col-lg-3"><select class="form-select form-select-sm" id="stu-ay">${S.years.map((y) => `<option value="${y.id}"${y.id === S.ayId ? ' selected' : ''}>AY ${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
-            <div class="col-6 col-lg-3"><select class="form-select form-select-sm" id="stu-class"><option value="all">All Classes</option>${AA.options(S.classes, S.classFilter)}</select></div>
+            <div class="col-12 col-lg-4"><div class="input-group input-group-sm"><span class="input-group-text bg-white"><i class="bi bi-search"></i></span><input class="form-control" id="stu-search" placeholder="Search name, roll, adm no..." value="${AA.esc(S.search)}"></div></div>
+            <div class="col-12 col-sm-6 col-lg-3"><select class="form-select form-select-sm" id="stu-ay">${S.years.map((y) => `<option value="${y.id}"${y.id === S.ayId ? ' selected' : ''}>AY ${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
+            <div class="col-12 col-sm-6 col-lg-3"><select class="form-select form-select-sm" id="stu-class"><option value="all">All Classes</option>${AA.options(S.classes, S.classFilter)}</select></div>
             <div class="col-12 col-lg-2"><select class="form-select form-select-sm" id="stu-sec"${S.classFilter === 'all' || !(fc && fc.sections && fc.sections.length) ? ' disabled' : ''}><option value="all">All Sections</option>${((fc && fc.sections) || []).map((s) => `<option value="${AA.esc(s)}"${s === S.sectionFilter ? ' selected' : ''}>Section ${AA.esc(s)}</option>`).join('')}</select></div></div></div>
           <div class="aa-card" id="stu-list"></div>`;
         const reload = async () => { await loadStudents(); if (S.tab === 'students' && ctx.alive()) drawStudentList(); };
@@ -99,9 +115,10 @@
         if (btn.dataset.act === 'view') return studentProfile(stu.id);
         if (btn.dataset.act === 'edit') return studentModal(stu);
         if (btn.dataset.act === 'status') {
+          btn.disabled = true;
           const next = stu.lifecycleStatus === 'active' ? 'inactive' : 'active';
           const res = await AA.post(`/api/students/${stu.id}/status`, { status: next });
-          if (res.success) { AA.toast(`Updated "${stu.fullName}" to ${next}.`); await loadStudents(); drawStudentList(); } else AA.toast(res.error || 'Failed to update status.', 'error');
+          if (res.success) { AA.toast(`Updated "${stu.fullName}" to ${next}.`); await loadStudents(); drawStudentList(); } else { btn.disabled = false; AA.toast(res.error || 'Failed to update status.', 'error'); }
           return;
         }
         if (btn.dataset.act === 'delete') deleteEntity('Student', 'students', stu.id, stu.fullName);
@@ -113,8 +130,8 @@
         const st = res.student;
         AA.modal({
           title: st.fullName, subtitle: `Permanent ID: ${st.id} \u2022 Adm No: ${st.admissionNo || '-'}`, icon: 'person-vcard', size: 'lg',
-          body: `<div class="row g-2 small mb-3"><div class="col-6">Gender: <strong>${AA.esc(st.gender)}</strong></div><div class="col-6">Status: <strong>${AA.esc(st.lifecycleStatus)}</strong></div>
-            <div class="col-6">Guardian: <strong>${AA.esc(st.guardianName || '-')}</strong></div><div class="col-6">Contact: <strong>${AA.esc(st.guardianMobile || '-')}</strong></div></div>
+          body: `<div class="row g-2 small mb-3"><div class="col-12 col-sm-6">Gender: <strong>${AA.esc(st.gender)}</strong></div><div class="col-12 col-sm-6">Status: <strong>${AA.esc(st.lifecycleStatus)}</strong></div>
+            <div class="col-12 col-sm-6">Guardian: <strong>${AA.esc(st.guardianName || '-')}</strong></div><div class="col-12 col-sm-6">Contact: <strong>${AA.esc(st.guardianMobile || '-')}</strong></div></div>
             <h6 class="fw-bold small text-uppercase text-secondary">Academic Year Enrollment &amp; Attendance History</h6>
             ${(res.enrollments || []).length === 0 ? '<div class="small text-secondary">No enrollments yet.</div>' : res.enrollments.map((e) => `<div class="d-flex flex-wrap justify-content-between gap-2 border rounded-3 p-2 mb-2">
               <div><div class="small fw-semibold">AY ${AA.esc(e.academicYearName)} &bull; ${AA.esc(e.className)} ${e.sectionName ? `(Sec ${AA.esc(e.sectionName)})` : ''} &bull; Roll ${AA.esc(e.rollNo)}</div>
@@ -185,8 +202,9 @@
         if (btn.dataset.act === 'reset') return resetModal(t);
         if (btn.dataset.act === 'edit') return staffModal(t);
         if (btn.dataset.act === 'toggle') {
+          btn.disabled = true;
           const res = await AA.post(`/api/staff/${t.id}/toggle-status`, {});
-          if (res.success) { AA.toast(`Teacher "${t.fullName}" status updated.`); await loadMaster(); drawStaff(); } else AA.toast(res.error || 'Failed to update status.', 'error');
+          if (res.success) { AA.toast(`Teacher "${t.fullName}" status updated.`); await loadMaster(); drawStaff(); } else { btn.disabled = false; AA.toast(res.error || 'Failed to update status.', 'error'); }
           return;
         }
         if (btn.dataset.act === 'delete') deleteEntity('Staff', 'staff', t.id, t.fullName);
@@ -247,8 +265,9 @@
       body.addEventListener('click', async (e) => {
         if (S.tab !== 'assignments') return;
         const b = e.target.closest('[data-act=del]'); if (!b) return;
+        b.disabled = true;
         const res = await AA.del(`/api/assignments/${b.closest('tr').dataset.id}`);
-        if (res.success) { AA.toast('Assignment removed.'); await loadMaster(); drawAssignments(); } else AA.toast(res.error || 'Failed to remove assignment.', 'error');
+        if (res.success) { AA.toast('Assignment removed.'); await loadMaster(); drawAssignments(); } else { b.disabled = false; AA.toast(res.error || 'Failed to remove assignment.', 'error'); }
       });
       function assignModal() {
         const active = S.staff.filter((s) => s.status === 'active');
@@ -312,10 +331,10 @@
             const tgt = classById(r.targetClassId); const terminal = r.decision === 'transferred' || r.decision === 'dropped';
             return `<tr data-pid="${AA.esc(c.studentId)}"><td><input type="checkbox" class="form-check-input" data-f="selected"${r.selected ? ' checked' : ''}></td><td class="fw-semibold">${AA.esc(c.studentName)}</td>
               <td>${AA.esc(c.sourceClassName)} ${c.sourceSectionName ? `(${AA.esc(c.sourceSectionName)})` : ''} &bull; #${AA.esc(c.sourceRollNo)}</td>
-              <td><select class="form-select form-select-sm" data-f="decision">${[['promoted', 'Promote'], ['repeated', 'Repeat Same Class'], ['transferred', 'Transferred / Left'], ['dropped', 'Dropped']].map(([v, l]) => `<option value="${v}"${v === r.decision ? ' selected' : ''}>${l}</option>`).join('')}</select></td>
-              <td><select class="form-select form-select-sm" data-f="targetClassId"${terminal || r.decision === 'repeated' ? ' disabled' : ''}>${AA.options(S.classes, r.targetClassId)}</select></td>
-              <td><select class="form-select form-select-sm" data-f="targetSectionName"${terminal || !(tgt && tgt.sections && tgt.sections.length) ? ' disabled' : ''}>${(tgt && tgt.sections && tgt.sections.length) ? tgt.sections.map((s) => `<option value="${AA.esc(s)}"${s === r.targetSectionName ? ' selected' : ''}>${AA.esc(s)}</option>`).join('') : '<option value="">Single</option>'}</select></td>
-              <td><input class="form-control form-control-sm" style="min-width:70px" data-f="targetRollNo"${terminal ? ' disabled' : ''} value="${AA.esc(r.targetRollNo)}"></td></tr>`;
+              <td><select class="form-select form-select-sm aa-col-select" data-f="decision">${[['promoted', 'Promote'], ['repeated', 'Repeat Same Class'], ['transferred', 'Transferred / Left'], ['dropped', 'Dropped']].map(([v, l]) => `<option value="${v}"${v === r.decision ? ' selected' : ''}>${l}</option>`).join('')}</select></td>
+              <td><select class="form-select form-select-sm aa-col-select" data-f="targetClassId"${terminal || r.decision === 'repeated' ? ' disabled' : ''}>${AA.options(S.classes, r.targetClassId)}</select></td>
+              <td><select class="form-select form-select-sm" style="min-width:95px" data-f="targetSectionName"${terminal || !(tgt && tgt.sections && tgt.sections.length) ? ' disabled' : ''}>${(tgt && tgt.sections && tgt.sections.length) ? tgt.sections.map((s) => `<option value="${AA.esc(s)}"${s === r.targetSectionName ? ' selected' : ''}>${AA.esc(s)}</option>`).join('') : '<option value="">Single</option>'}</select></td>
+              <td><input class="form-control form-control-sm" style="min-width:76px" data-f="targetRollNo"${terminal ? ' disabled' : ''} value="${AA.esc(r.targetRollNo)}"></td></tr>`;
           }).join('')}</tbody></table></div>`;
       }
 
@@ -327,8 +346,10 @@
         if (b) b.onclick = async () => {
           const ok = await AA.confirm({ title: 'Confirm Student Promotion Batch', message: `Commit ${n} enrollment decision(s)? Previous academic year attendance and class histories will remain preserved.`, confirmText: 'Execute Promotions' });
           if (!ok) return;
+          b.disabled = true;
           const res = await AA.post('/api/promotions/execute', { sourceYearId: S.promoSource, targetYearId: S.promoTarget, decisions: selectedPromos(), confirmed: true });
-          if (res.success) { AA.toast(res.message || 'Promotions committed successfully.'); await loadCandidates(); await loadStudents(); if (S.tab === 'promotion') drawPromoTable(); } else AA.toast(res.error || 'Failed to execute promotions.', 'error');
+          if (res.success) { AA.toast(res.message || 'Promotions committed successfully.'); await loadCandidates(); await loadStudents(); if (S.tab === 'promotion') drawPromoTable(); }
+          else { b.disabled = false; AA.toast(res.error || 'Failed to execute promotions.', 'error'); }
         };
       }
 

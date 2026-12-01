@@ -35,12 +35,25 @@
       }
 
       ctx.el.innerHTML = '<div id="tabs"></div><div id="tab-body"></div>';
+      const tabsEl = ctx.el.querySelector('#tabs');
       const body = ctx.el.querySelector('#tab-body');
-      const drawTabs = () => { ctx.el.querySelector('#tabs').innerHTML = AA.tabs(TABS, S.tab); };
-      ctx.el.querySelector('#tabs').addEventListener('click', (e) => {
+      const drawTabs = (syncScroll) => {
+        AA.updateTabs(tabsEl, TABS, S.tab, 'data-tab', syncScroll);
+      };
+      const selectTab = (nextId, dir) => {
+        if (!nextId || nextId === S.tab || !TABS.some((t) => t.id === nextId)) return;
+        const prevIdx = TABS.findIndex((t) => t.id === S.tab);
+        const nextIdx = TABS.findIndex((t) => t.id === nextId);
+        S.tab = nextId;
+        drawTabs(true);
+        AA.animateTabPanel(body, dir || (nextIdx >= prevIdx ? 1 : -1));
+        draw();
+      };
+      tabsEl.addEventListener('click', (e) => {
         const b = e.target.closest('[data-tab]'); if (!b) return;
-        S.tab = b.dataset.tab; drawTabs(); draw();
+        selectTab(b.dataset.tab);
       });
+      AA.bindTabSwipe({ el: body, tabsEl, tabs: TABS, getActive: () => S.tab, onSelect: selectTab, ctx });
       const className = () => ((S.classes.find((c) => c.id === S.classId) || {}).name || '');
 
       const metaAlert = (meta, date, kind) => {
@@ -61,10 +74,10 @@
         const cls = S.classes.find((c) => c.id === S.classId); const secs = (cls && cls.sections) || [];
         body.innerHTML = `
           <div class="aa-card mb-3"><div class="row g-3">
-            <div class="col-6 col-lg-3"><label class="form-label">Academic Year</label><select class="form-select form-select-sm" id="f-ay">${S.years.map((y) => `<option value="${y.id}"${y.id === S.ayId ? ' selected' : ''}>${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
-            <div class="col-6 col-lg-3"><label class="form-label">Class</label><select class="form-select form-select-sm" id="f-class">${S.classes.length === 0 ? '<option value="">No active classes</option>' : AA.options(S.classes, S.classId)}</select></div>
-            <div class="col-6 col-lg-3"><label class="form-label">Section</label><select class="form-select form-select-sm" id="f-sec"${secs.length === 0 ? ' disabled' : ''}>${secs.length === 0 ? '<option value="">Single Batch</option>' : secs.map((s) => `<option value="${AA.esc(s)}"${s === S.section ? ' selected' : ''}>Section ${AA.esc(s)}</option>`).join('')}</select></div>
-            <div class="col-6 col-lg-3"><label class="form-label">Date</label><input class="form-control form-control-sm" type="date" id="f-date" max="${AA.todayIST()}" value="${AA.esc(S.stuDate)}"></div>
+            <div class="col-12 col-sm-6 col-lg-3"><label class="form-label">Academic Year</label><select class="form-select form-select-sm" id="f-ay">${S.years.map((y) => `<option value="${y.id}"${y.id === S.ayId ? ' selected' : ''}>${AA.esc(y.name)} (${y.status})</option>`).join('')}</select></div>
+            <div class="col-12 col-sm-6 col-lg-3"><label class="form-label">Class</label><select class="form-select form-select-sm" id="f-class">${S.classes.length === 0 ? '<option value="">No active classes</option>' : AA.options(S.classes, S.classId)}</select></div>
+            <div class="col-12 col-sm-6 col-lg-3"><label class="form-label">Section</label><select class="form-select form-select-sm" id="f-sec"${secs.length === 0 ? ' disabled' : ''}>${secs.length === 0 ? '<option value="">Single Batch</option>' : secs.map((s) => `<option value="${AA.esc(s)}"${s === S.section ? ' selected' : ''}>Section ${AA.esc(s)}</option>`).join('')}</select></div>
+            <div class="col-12 col-sm-6 col-lg-3"><label class="form-label">Date</label><input class="form-control form-control-sm" type="date" id="f-date" max="${AA.todayIST()}" value="${AA.esc(S.stuDate)}"></div>
           </div></div>
           <div id="meta-alert"></div><div class="aa-card" id="stu-card">${AA.skeleton(4)}</div>`;
         body.querySelector('#f-ay').onchange = (e) => { S.ayId = e.target.value; loadStudent(); };
@@ -82,7 +95,13 @@
         card.innerHTML = AA.skeleton(4);
         const res = await AA.get('/api/attendance/student', { academicYearId: S.ayId, classId: S.classId, sectionName: S.section, date: S.stuDate });
         if (!ctx.alive() || S.tab !== 'student') return;
-        if (!res.success) { AA.toast(res.error || 'Failed to load student attendance.', 'error'); card.innerHTML = AA.alert('danger', res.error || 'Failed to load student attendance.'); return; }
+        if (!res.success) {
+          AA.toast(res.error || 'Failed to load student attendance.', 'error');
+          card.innerHTML = AA.errorRetry(res.error || 'Failed to load student attendance.');
+          const rb = card.querySelector('[data-retry]');
+          if (rb) rb.onclick = () => loadStudent();
+          return;
+        }
         S.stuRoster = res.roster || []; S.stuMeta = res;
         const alertBox = body.querySelector('#meta-alert'); alertBox.innerHTML = metaAlert(res, S.stuDate, 'student');
         const ub = alertBox.querySelector('[data-unlock]');
@@ -110,15 +129,16 @@
         };
         const lock = card.querySelector('#lock-stu');
         if (lock) lock.onclick = async () => {
+          lock.disabled = true;
           const r = await AA.post('/api/attendance/locks/lock', { scope: 'student', academicYearId: S.ayId, classId: S.classId, sectionName: S.section, date: S.stuDate });
-          if (r.success) { AA.toast('Student attendance locked.'); loadStudent(); } else AA.toast(r.error || 'Failed to lock attendance.', 'error');
+          if (r.success) { AA.toast('Student attendance locked.'); loadStudent(); } else { lock.disabled = false; AA.toast(r.error || 'Failed to lock attendance.', 'error'); }
         };
       }
 
       /* ------------------------------------------------------------ STAFF */
       function drawStaff() {
         body.innerHTML = `<div class="aa-card mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
-            <div class="d-flex align-items-center gap-2"><label class="form-label mb-0">Staff Attendance Date:</label><input class="form-control form-control-sm w-auto" type="date" id="s-date" max="${AA.todayIST()}" value="${AA.esc(S.staffDate)}"></div>
+            <div class="d-flex flex-wrap align-items-center gap-2"><label class="form-label mb-0">Staff Attendance Date:</label><input class="form-control form-control-sm w-auto" type="date" id="s-date" max="${AA.todayIST()}" value="${AA.esc(S.staffDate)}"></div>
             <div id="staff-actions" class="d-flex flex-wrap gap-2"></div></div>
           <div id="meta-alert"></div><div class="aa-card" id="staff-card">${AA.skeleton(4)}</div>`;
         body.querySelector('#s-date').onchange = (e) => { S.staffDate = e.target.value; loadStaff(); };
@@ -130,7 +150,12 @@
         card.innerHTML = AA.skeleton(4);
         const res = await AA.get('/api/attendance/staff', { date: S.staffDate });
         if (!ctx.alive() || S.tab !== 'staff') return;
-        if (!res.success) { card.innerHTML = AA.alert('danger', res.error || 'Failed to load staff attendance.'); return; }
+        if (!res.success) {
+          card.innerHTML = AA.errorRetry(res.error || 'Failed to load staff attendance.');
+          const rb = card.querySelector('[data-retry]');
+          if (rb) rb.onclick = () => loadStaff();
+          return;
+        }
         S.staffRoster = res.roster || []; S.staffMeta = res;
         const canEdit = !!res.canEdit;
         const alertBox = body.querySelector('#meta-alert'); alertBox.innerHTML = metaAlert(res, S.staffDate, 'staff');
@@ -142,8 +167,8 @@
         card.innerHTML = S.staffRoster.length === 0 ? AA.empty('people', 'No active Teachers / Staff accounts found.', 'Add teachers in People → Teachers & Staff.') :
           `<div class="aa-table-wrap"><table class="table table-hover aa-table"><thead><tr><th>UID</th><th>Teacher Name</th><th>Attendance Status</th><th>Remarks</th></tr></thead><tbody>
           ${S.staffRoster.map((r) => `<tr data-row="${AA.esc(r.staffId)}"><td class="mono">${AA.esc(r.uid)}</td><td><div class="fw-semibold">${AA.esc(r.fullName)}</div><div class="small text-secondary">${AA.esc(r.designation || 'Teacher')}</div></td>
-            <td><select class="form-select form-select-sm" data-status${canEdit ? '' : ' disabled'}>${STAFF_OPTIONS.map(([v, l]) => `<option value="${v}"${v === r.status ? ' selected' : ''}>${l}</option>`).join('')}</select></td>
-            <td><input class="form-control form-control-sm" data-remarks value="${AA.esc(r.remarks || '')}" placeholder="Optional note..."${canEdit ? '' : ' disabled'}></td></tr>`).join('')}</tbody></table></div>`;
+            <td><select class="form-select form-select-sm aa-col-select" data-status${canEdit ? '' : ' disabled'}>${STAFF_OPTIONS.map(([v, l]) => `<option value="${v}"${v === r.status ? ' selected' : ''}>${l}</option>`).join('')}</select></td>
+            <td><input class="form-control form-control-sm aa-col-remark" data-remarks value="${AA.esc(r.remarks || '')}" placeholder="Optional note..."${canEdit ? '' : ' disabled'}></td></tr>`).join('')}</tbody></table></div>`;
         card.onchange = (e) => {
           if (!e.target.matches('[data-status]')) return;
           const row = S.staffRoster.find((r) => r.staffId === e.target.closest('tr').dataset.row); if (row) row.status = e.target.value;
@@ -162,8 +187,9 @@
         };
         const lk = actions.querySelector('#lock-staff');
         if (lk) lk.onclick = async () => {
+          lk.disabled = true;
           const r = await AA.post('/api/attendance/locks/lock', { scope: 'staff', date: S.staffDate });
-          if (r.success) { AA.toast('Staff attendance locked.'); loadStaff(); } else AA.toast(r.error || 'Failed to lock staff attendance.', 'error');
+          if (r.success) { AA.toast('Staff attendance locked.'); loadStaff(); } else { lk.disabled = false; AA.toast(r.error || 'Failed to lock staff attendance.', 'error'); }
         };
       }
 
@@ -181,7 +207,7 @@
           list.onclick = (e) => {
             const b = e.target.closest('[data-open]'); if (!b) return;
             const h = rows[+b.dataset.open];
-            S.ayId = h.academicYearId; S.classId = h.classId; S.section = h.sectionName || ''; S.stuDate = h.date; S.tab = 'student'; drawTabs(); draw();
+            S.ayId = h.academicYearId; S.classId = h.classId; S.section = h.sectionName || ''; S.stuDate = h.date; selectTab('student', -1);
           };
         };
         body.querySelector('#h-ay').onchange = (e) => { S.historyAy = e.target.value; load(); };

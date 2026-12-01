@@ -169,15 +169,89 @@
 
   /* -------------------------------------------------------------------- api */
 
-  // Production API is hosted separately from this static Vercel frontend.
-  // Keep every API call (including file downloads) routed through this base URL.
-  const API_BASE_URL = 'https://forgettest.onrender.com';
+  // Resolve backend API origin:
+  // - Respect explicit window.ACADAURA_API_BASE_URL or <meta name="acadaura-api-base">
+  // - Same-origin ('') on loopback, private LAN IPv4 (10.x, 172.16-31.x, 192.168.x, 169.254.x),
+  //   .local mDNS, Flask-served hosts (*.onrender.com, *.run.app), and plain HTTP local servers
+  // - Remote Render Flask backend URL when hosted statically on Vercel or custom HTTPS static hosts
+  const DEFAULT_REMOTE_API_URL = 'https://forgettest.onrender.com';
 
-  function resolveApiUrl(url) {
-    const value = String(url || '');
-    if (/^https?:\/\//i.test(value)) return value;
-    return API_BASE_URL + (value.startsWith('/') ? value : '/' + value);
+  function normalizeApiBase(raw) {
+    let val = String(raw || '').trim().replace(/\/+$/, '');
+    if (val.toLowerCase().endsWith('/api')) {
+      val = val.slice(0, -4);
+    }
+    return val;
   }
+
+  function isPrivateIPv4Host(host) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(host || '').trim());
+    if (!m) return false;
+    const a = Number(m[1]), b = Number(m[2]), c = Number(m[3]), d = Number(m[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+    return (
+      a === 10 ||
+      a === 127 ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31)
+    );
+  }
+
+  function resolveApiBaseUrl(win, doc) {
+    const meta =
+      doc &&
+      typeof doc.querySelector === 'function' &&
+      doc.querySelector('meta[name="acadaura-api-base"]');
+    const configured =
+      (win && win.ACADAURA_API_BASE_URL) ||
+      (meta && meta.getAttribute('content')) ||
+      '';
+    if (String(configured).trim()) {
+      return normalizeApiBase(configured);
+    }
+    const loc = win && win.location ? win.location : {};
+    const host = String(loc.hostname || '').trim().toLowerCase();
+    const protocol = String(loc.protocol || '').trim().toLowerCase();
+    const isLoopback =
+      !host ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '[::1]' ||
+      host === '::1' ||
+      host.endsWith('.localhost');
+    const isLocalMdns = host.endsWith('.local');
+    const isFlaskHosted = host.endsWith('.onrender.com') || host.endsWith('.run.app');
+    const isPlainHttpNonStatic = protocol === 'http:' && !host.endsWith('.vercel.app');
+
+    if (
+      isLoopback ||
+      isPrivateIPv4Host(host) ||
+      isLocalMdns ||
+      isFlaskHosted ||
+      isPlainHttpNonStatic
+    ) {
+      return '';
+    }
+    return DEFAULT_REMOTE_API_URL;
+  }
+
+  const API_BASE_URL = resolveApiBaseUrl(
+    typeof window !== 'undefined' ? window : null,
+    typeof document !== 'undefined' ? document : null
+  );
+
+  function resolveApiUrl(url, baseOverride) {
+    const value = String(url || '').trim();
+    if (/^https?:\/\//i.test(value)) return value;
+    const base = baseOverride !== undefined ? normalizeApiBase(baseOverride) : API_BASE_URL;
+    const path = value.startsWith('/') ? value : '/' + value;
+    return base ? base + path : path;
+  }
+
+  AA.API_BASE_URL = API_BASE_URL;
+  AA.resolveApiUrl = resolveApiUrl;
+  AA._resolveApiBaseUrl = resolveApiBaseUrl;
 
   const TOKEN_KEY = 'acadaura_auth_token';
 
@@ -207,11 +281,74 @@
     cache.clear();
   };
 
+  let warmupSent = false;
+  AA.warmup = function () {
+    if (warmupSent) return;
+    warmupSent = true;
+    // Only pre-warm a separate remote backend (e.g., Render behind static Vercel).
+    // When served same-origin from Flask (API_BASE_URL === ''), the server is already live.
+    if (!API_BASE_URL) return;
+    try {
+      fetch(resolveApiUrl('/api/health'), {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+      }).catch(() => {
+        /* ignore background warmup errors */
+      });
+    } catch (e) {
+      /* ignore warmup errors */
+    }
+  };
+
   /* Central API request handler */
+  async function executeFetch(url, options, timeoutMs) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      const res = await fetch(url, {
+        method: options.method || 'GET',
+        headers: options.headers || {},
+        body: options.body !== undefined
+          ? JSON.stringify(options.body)
+          : undefined,
+        credentials: 'same-origin',
+        signal: controller.signal,
+      });
+      return { res: res };
+    } catch (e) {
+      return { err: e };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  const HTTP_ERROR_MESSAGES = {
+    400: 'The request could not be processed. Check the entered details and try again.',
+    401: 'Authentication failed or your session has expired. Please sign in again.',
+    403: 'You do not have permission to perform this action.',
+    404: 'Requested record or endpoint was not found.',
+    409: 'This action conflicts with current school rules or existing records.',
+    422: 'Submitted fields could not be validated. Please review and try again.',
+    429: 'Too many attempts. Please wait a moment before trying again.',
+    500: 'An unexpected server error occurred. Please try again.',
+    502: 'Server gateway error. Please retry in a moment.',
+    503: 'Server or database is temporarily unavailable. Please retry.',
+    504: 'Server timed out while processing your request. Please retry.',
+  };
+
+  function defaultStatusMessage(status) {
+    return HTTP_ERROR_MESSAGES[status] || ('Request failed with status ' + status + '.');
+  }
+
   async function request(url, options) {
     options = options || {};
     url = resolveApiUrl(url);
 
+    const method = String(options.method || 'GET').toUpperCase();
     const token = AA.getToken();
     const headers = Object.assign({}, options.headers || {});
 
@@ -223,27 +360,22 @@
       headers.Authorization = 'Bearer ' + token;
     }
 
-    const controller = new AbortController();
-    const timeoutMs = 20000;
+    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 45000;
+    const canRetry = (method === 'GET' || method === 'HEAD') && !options.noRetry;
+    const reqOpts = { method: method, headers: headers, body: options.body };
 
-    const timeoutId = setTimeout(() => {
-      controller.abort();
-    }, timeoutMs);
+    let attempt = await executeFetch(url, reqOpts, timeoutMs);
+    if (
+      canRetry &&
+      (attempt.err ||
+        (attempt.res && [502, 503, 504].includes(attempt.res.status)))
+    ) {
+      await new Promise((r) => setTimeout(r, 1200));
+      attempt = await executeFetch(url, reqOpts, timeoutMs);
+    }
 
-    let res;
-
-    try {
-      res = await fetch(url, {
-        method: options.method || 'GET',
-        headers: headers,
-        body: options.body !== undefined
-          ? JSON.stringify(options.body)
-          : undefined,
-        credentials: 'same-origin',
-        signal: controller.signal,
-      });
-    } catch (e) {
-      if (e && e.name === 'AbortError') {
+    if (attempt.err) {
+      if (attempt.err.name === 'AbortError' || attempt.err.code === 20) {
         return {
           success: false,
           error: 'Server response timed out. Please retry.',
@@ -257,10 +389,9 @@
         error: 'Unable to reach the server. Check your connection and retry.',
         network: true,
       };
-    } finally {
-      clearTimeout(timeoutId);
     }
 
+    const res = attempt.res;
     const type = res.headers.get('content-type') || '';
     let data;
 
@@ -281,7 +412,7 @@
 
       return {
         success: false,
-        error: 'Request failed with status ' + res.status,
+        error: defaultStatusMessage(res.status),
         status: res.status,
       };
     }
@@ -289,15 +420,21 @@
     if (!res.ok && data.success !== false) {
       data = Object.assign({}, data, {
         success: false,
-        error: data.error || 'HTTP ' + res.status,
+        error: data.error || defaultStatusMessage(res.status),
+        status: res.status,
+      });
+    } else if (!res.ok && data) {
+      data = Object.assign({}, data, {
+        error: data.error || defaultStatusMessage(res.status),
+        status: res.status,
       });
     }
 
     if (
       res.status === 401 &&
       token &&
-      /session|unauthori/i.test(data.error || '') &&
-      new URL(url).pathname !== '/api/auth/login'
+      /session|unauthori|expired/i.test(data.error || '') &&
+      new URL(url, window.location.origin).pathname !== '/api/auth/login'
     ) {
       if (AA.onSessionExpired) {
         AA.onSessionExpired(data.error);
@@ -352,6 +489,11 @@
 
   /* Excel / file download */
   AA.download = async function (url, params, fallbackName) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+    }, 60000);
+
     try {
       const token = AA.getToken();
 
@@ -359,6 +501,8 @@
         headers: token
           ? { Authorization: 'Bearer ' + token }
           : {},
+        credentials: 'same-origin',
+        signal: controller.signal,
       });
 
       if (!res.ok) {
@@ -369,13 +513,15 @@
 
           return {
             success: false,
-            error: e.error || 'Failed to export Excel register.',
+            error: e.error || defaultStatusMessage(res.status),
+            status: res.status,
           };
         }
 
         return {
           success: false,
-          error: 'Export failed with status ' + res.status,
+          error: defaultStatusMessage(res.status),
+          status: res.status,
         };
       }
 
@@ -389,25 +535,26 @@
 
       const href = URL.createObjectURL(blob);
       const a = document.createElement('a');
-
       a.href = href;
       a.download = filename;
-
       document.body.appendChild(a);
       a.click();
       a.remove();
-
-      setTimeout(() => URL.revokeObjectURL(href), 1500);
-
-      return {
-        success: true,
-        filename: filename,
-      };
+      setTimeout(() => URL.revokeObjectURL(href), 2000);
+      return { success: true, filename: filename };
     } catch (e) {
+      if (e && e.name === 'AbortError') {
+        return {
+          success: false,
+          error: 'Excel export timed out. Please retry.',
+        };
+      }
       return {
         success: false,
-        error: (e && e.message) || 'Failed to download Excel file.',
+        error: 'Unable to download Excel export. Check your connection and retry.',
       };
+    } finally {
+      clearTimeout(timeoutId);
     }
   };
 
@@ -429,7 +576,14 @@
             : 'info-circle-fill'
     );
 
-    return `<div class="alert alert-${type} d-flex align-items-start gap-2 py-2 px-3 small mb-3" role="alert"><i class="bi bi-${ic} mt-1"></i><div>${AA.esc(msg)}</div></div>`;
+    return `<div class="alert alert-${type} d-flex align-items-start gap-2 py-2 px-3 small mb-3" role="alert"><i class="bi bi-${ic} mt-1"></i><div class="min-w-0 flex-grow-1">${AA.esc(msg)}</div></div>`;
+  };
+
+  AA.errorRetry = function (msg, retryAttr) {
+    return `<div class="aa-card border-danger-subtle"><div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+      <div class="d-flex align-items-start gap-2 text-danger small"><i class="bi bi-exclamation-circle-fill mt-1"></i><span>${AA.esc(msg || 'Failed to load data. Please retry.')}</span></div>
+      <button type="button" class="btn btn-sm btn-outline-danger" ${retryAttr || 'data-retry'}><i class="bi bi-arrow-clockwise me-1"></i>Retry</button>
+    </div></div>`;
   };
 
   AA.spinner = (text) =>
@@ -469,14 +623,36 @@
   };
 
   AA.stat = (label, value, icon, variant, sub) =>
-    `<div class="col-6 col-lg-3"><div class="aa-card aa-stat h-100"><div class="aa-stat-icon text-bg-${variant || 'primary'}"><i class="bi bi-${icon}"></i></div><div><div class="aa-stat-value">${AA.esc(value)}</div><div class="aa-stat-label">${AA.esc(label)}</div>${sub ? `<div class="aa-stat-sub">${AA.esc(sub)}</div>` : ''}</div></div></div>`;
+    `<div class="col-12 col-sm-6 col-lg-3"><div class="aa-card aa-stat h-100"><div class="aa-stat-icon text-bg-${variant || 'primary'}"><i class="bi bi-${icon}"></i></div><div class="min-w-0"><div class="aa-stat-value">${AA.esc(value)}</div><div class="aa-stat-label">${AA.esc(label)}</div>${sub ? `<div class="aa-stat-sub">${AA.esc(sub)}</div>` : ''}</div></div></div>`;
 
   AA.tabs = function (items, active, attr) {
     attr = attr || 'data-tab';
 
-    return `<ul class="nav aa-tabs mb-3">${items.map((t) =>
-      `<li class="nav-item"><button type="button" class="nav-link${t.id === active ? ' active' : ''}" ${attr}="${t.id}">${t.icon ? `<i class="bi bi-${t.icon} me-1"></i>` : ''}${AA.esc(t.label)}</button></li>`
-    ).join('')}</ul>`;
+    return `<ul class="nav aa-tabs mb-3" role="tablist">${items.map((t) => {
+      const isAct = t.id === active;
+      return `<li class="nav-item" role="presentation"><button type="button" role="tab" aria-selected="${isAct ? 'true' : 'false'}" class="nav-link${isAct ? ' active' : ''}" ${attr}="${t.id}">${t.icon ? `<i class="bi bi-${t.icon} me-1"></i>` : ''}${AA.esc(t.label)}</button></li>`;
+    }).join('')}</ul>`;
+  };
+
+  AA.updateTabs = function (tabsEl, items, active, attr, syncScroll) {
+    if (!tabsEl) return;
+    attr = attr || 'data-tab';
+    const existingUl = tabsEl.querySelector('ul.aa-tabs');
+    const existingBtns = existingUl ? Array.from(existingUl.querySelectorAll(`[${attr}]`)) : [];
+    const sameTabs =
+      existingBtns.length === items.length &&
+      existingBtns.every((b, idx) => b.getAttribute(attr) === items[idx].id);
+
+    if (sameTabs) {
+      existingBtns.forEach((b) => {
+        const isAct = b.getAttribute(attr) === active;
+        b.classList.toggle('active', isAct);
+        b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+      });
+    } else {
+      tabsEl.innerHTML = AA.tabs(items, active, attr);
+    }
+    if (syncScroll) AA.syncActiveTab(tabsEl, attr);
   };
 
   AA.toast = function (message, type) {
@@ -802,7 +978,10 @@
         existing.destroy();
       }
 
-      const c = new Chart(canvas, config);
+      const cfg = Object.assign({}, config || {});
+      cfg.options = Object.assign({ responsive: true }, cfg.options || {});
+
+      const c = new Chart(canvas, cfg);
 
       (AA.charts = AA.charts || []).push(c);
 
@@ -917,4 +1096,252 @@
   AA.goAttr = (view, params) =>
     `data-go="${view}"${params ? ` data-params='${AA.esc(JSON.stringify(params))}'` : ''}`;
 
+  /* ---------------------------------------------- shared mobile tab swipe */
+  const SWIPE_INTERACTIVE_SELECTOR =
+    'input, textarea, select, option, button, a, [role="button"], [contenteditable="true"], .aa-tabs, .modal';
+
+  function prefersReducedMotion() {
+    return Boolean(
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  }
+
+  function isSwipeViewport() {
+    if (typeof window === 'undefined') return false;
+    const narrow = window.innerWidth <= 991.98;
+    const coarse = Boolean(
+      window.matchMedia && window.matchMedia('(pointer: coarse)').matches
+    );
+    return narrow || coarse;
+  }
+
+  function evaluateSwipeGesture(g) {
+    if (!g) return 0;
+    const dx = Number(g.dx) || 0;
+    const dy = Number(g.dy) || 0;
+    const dt = Math.max(1, Number(g.dt) || 1);
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    if (dt > 1200) return 0;
+    if (absY > 80) return 0;
+    if (absX < 32) return 0;
+    if (absX <= absY * 1.35) return 0;
+
+    const velocity = absX / dt;
+    const isIntentional =
+      absX >= 48 ||
+      (velocity >= 0.32 && absX > absY * 1.75);
+
+    if (!isIntentional) return 0;
+    return dx < 0 ? 1 : -1;
+  }
+
+  function stepTabIndex(tabs, activeId, dir) {
+    if (!Array.isArray(tabs) || !tabs.length || !dir) return null;
+    const curIdx = tabs.findIndex((t) => t.id === activeId);
+    if (curIdx < 0) return null;
+    const nextIdx = curIdx + (dir > 0 ? 1 : -1);
+    if (nextIdx < 0 || nextIdx >= tabs.length) return null;
+    return { index: nextIdx, tab: tabs[nextIdx] };
+  }
+
+  function isSwipeInteractiveTarget(target) {
+    return Boolean(
+      target &&
+      typeof target.closest === 'function' &&
+      target.closest(SWIPE_INTERACTIVE_SELECTOR)
+    );
+  }
+
+  function hasHorizontalScrollAncestor(target, stopEl) {
+    let node = target;
+    while (node && node !== stopEl && node.nodeType === 1) {
+      if (node.scrollWidth > node.clientWidth + 2) {
+        return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  AA._evaluateSwipeGesture = evaluateSwipeGesture;
+  AA._stepTabIndex = stepTabIndex;
+  AA._isSwipeInteractiveTarget = isSwipeInteractiveTarget;
+  AA._hasHorizontalScrollAncestor = hasHorizontalScrollAncestor;
+
+  AA.syncActiveTab = function (tabsHost, attr) {
+    if (!tabsHost) return;
+    const ul = tabsHost.querySelector('ul.aa-tabs');
+    const activeBtn = tabsHost.querySelector(`[${attr || 'data-tab'}].active`);
+    if (!activeBtn) return;
+    if (ul && ul.scrollWidth > ul.clientWidth + 1 && typeof ul.scrollTo === 'function') {
+      const targetLeft = Math.max(
+        0,
+        Math.min(
+          ul.scrollWidth - ul.clientWidth,
+          activeBtn.offsetLeft - (ul.clientWidth - activeBtn.offsetWidth) / 2
+        )
+      );
+      ul.scrollTo({
+        left: targetLeft,
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      });
+    } else if (typeof activeBtn.scrollIntoView === 'function') {
+      try {
+        activeBtn.scrollIntoView({
+          block: 'nearest',
+          inline: 'center',
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+        });
+      } catch (e) {
+        /* ignore scrollIntoView errors in non-layout environments */
+      }
+    }
+  };
+
+  AA.animateTabPanel = function (panelEl, dir) {
+    if (!panelEl || !dir || prefersReducedMotion()) return;
+    panelEl.classList.remove('aa-tab-enter-next', 'aa-tab-enter-prev');
+    // Force reflow so rapid consecutive swipes retrigger cleanly
+    void panelEl.offsetWidth;
+    panelEl.classList.add(dir > 0 ? 'aa-tab-enter-next' : 'aa-tab-enter-prev');
+  };
+
+  AA.bindTabSwipe = function (opts) {
+    const el = opts && opts.el;
+    const tabsHost = opts && opts.tabsEl;
+    if (!el || !Array.isArray(opts.tabs) || typeof opts.getActive !== 'function' || typeof opts.onSelect !== 'function') {
+      return () => {};
+    }
+
+    if (typeof el._aaSwipeCleanup === 'function') {
+      el._aaSwipeCleanup();
+    }
+
+    el.classList.add('aa-swipe-surface');
+
+    let state = null;
+    const reset = () => { state = null; };
+
+    const findTouch = (list, id) => {
+      if (!list) return null;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].identifier === id) return list[i];
+      }
+      return null;
+    };
+
+    const onAnimEnd = () => {
+      el.classList.remove('aa-tab-enter-next', 'aa-tab-enter-prev');
+    };
+
+    const onTouchStart = (e) => {
+      reset();
+      if (!isSwipeViewport()) return;
+      if (!e.touches || e.touches.length !== 1) return;
+      if (document.body.classList.contains('modal-open') || document.body.classList.contains('aa-drawer-open')) return;
+      if (isSwipeInteractiveTarget(e.target) || hasHorizontalScrollAncestor(e.target, el)) return;
+
+      const t = e.touches[0];
+      state = {
+        id: t.identifier,
+        startX: t.clientX,
+        startY: t.clientY,
+        lastX: t.clientX,
+        lastY: t.clientY,
+        startTime: Date.now(),
+        axis: '',
+      };
+    };
+
+    const onTouchMove = (e) => {
+      if (!state) return;
+      if (!e.touches || e.touches.length !== 1) { reset(); return; }
+      const t = findTouch(e.touches, state.id);
+      if (!t) { reset(); return; }
+      state.lastX = t.clientX;
+      state.lastY = t.clientY;
+
+      const absX = Math.abs(t.clientX - state.startX);
+      const absY = Math.abs(t.clientY - state.startY);
+      if (!state.axis && (absX > 10 || absY > 10)) {
+        state.axis = absY >= absX * 0.9 ? 'y' : 'x';
+        if (state.axis === 'y') reset();
+      }
+    };
+
+    const onTouchEnd = (e) => {
+      if (!state) return;
+      const cur = state;
+      reset();
+      if (cur.axis === 'y') return;
+      if (document.body.classList.contains('modal-open') || document.body.classList.contains('aa-drawer-open')) return;
+
+      const t = findTouch(e.changedTouches, cur.id);
+      const endX = t ? t.clientX : cur.lastX;
+      const endY = t ? t.clientY : cur.lastY;
+      const dir = evaluateSwipeGesture({
+        dx: endX - cur.startX,
+        dy: endY - cur.startY,
+        dt: Date.now() - cur.startTime,
+      });
+      if (!dir) return;
+
+      const next = stepTabIndex(opts.tabs, opts.getActive(), dir);
+      if (next) {
+        opts.onSelect(next.tab.id, dir, next.index);
+      }
+    };
+
+    const onKeyDown = (e) => {
+      if (!tabsHost) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+      const attr = opts.attr || 'data-tab';
+      const activeBtn = e.target && e.target.closest ? e.target.closest(`[${attr}]`) : null;
+      if (!activeBtn || !tabsHost.contains(activeBtn)) return;
+
+      let targetStep = null;
+      if (e.key === 'ArrowRight') targetStep = stepTabIndex(opts.tabs, opts.getActive(), 1);
+      else if (e.key === 'ArrowLeft') targetStep = stepTabIndex(opts.tabs, opts.getActive(), -1);
+      else if (e.key === 'Home') targetStep = { index: 0, tab: opts.tabs[0] };
+      else if (e.key === 'End') targetStep = { index: opts.tabs.length - 1, tab: opts.tabs[opts.tabs.length - 1] };
+
+      if (!targetStep || !targetStep.tab) return;
+      e.preventDefault();
+      const dir = targetStep.index >= opts.tabs.findIndex((x) => x.id === opts.getActive()) ? 1 : -1;
+      opts.onSelect(targetStep.tab.id, dir, targetStep.index);
+      const nextBtn = tabsHost.querySelector(`[${attr}="${targetStep.tab.id}"]`);
+      if (nextBtn) nextBtn.focus();
+    };
+
+    el.addEventListener('animationend', onAnimEnd);
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', reset, { passive: true });
+    if (tabsHost) tabsHost.addEventListener('keydown', onKeyDown);
+
+    const cleanup = () => {
+      reset();
+      el.classList.remove('aa-swipe-surface', 'aa-tab-enter-next', 'aa-tab-enter-prev');
+      el.removeEventListener('animationend', onAnimEnd);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', reset);
+      if (tabsHost) tabsHost.removeEventListener('keydown', onKeyDown);
+      if (el._aaSwipeCleanup === cleanup) delete el._aaSwipeCleanup;
+    };
+
+    el._aaSwipeCleanup = cleanup;
+    if (opts.ctx && typeof opts.ctx.onCleanup === 'function') {
+      opts.ctx.onCleanup(cleanup);
+    }
+    return cleanup;
+  };
+
 })();
+

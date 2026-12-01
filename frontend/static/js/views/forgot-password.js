@@ -44,7 +44,7 @@
               </div>
             </div>
           </div>
-          <div class="p-4">
+          <div class="p-3 p-sm-4">
             ${stepBanner(step)}
             ${bodyHtml}
           </div>
@@ -173,13 +173,13 @@
           </div>
           <button class="btn btn-primary w-100 fw-semibold py-2" type="submit" id="fp-verify-btn">Verify OTP</button>
         </form>
-        <div class="d-flex align-items-center justify-content-between gap-2 mt-3 pt-3 border-top">
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 pt-3 border-top">
           <span class="small text-secondary" id="fp-countdown"></span>
           <button type="button" class="btn btn-outline-primary btn-sm fw-semibold" id="fp-resend-btn">
             <i class="bi bi-arrow-clockwise me-1"></i>Resend OTP
           </button>
         </div>
-        <div class="d-flex justify-content-between align-items-center mt-3 small">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3 small">
           <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" id="fp-change-email">Use a different email</button>
           <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none fw-semibold" id="fp-back-login">Back to Login</button>
         </div>
@@ -259,7 +259,7 @@
             <input id="fp-confirm-pw" class="form-control" type="password" autocomplete="new-password"
               placeholder="Re-enter your new password" required>
           </div>
-          <div class="d-flex justify-content-between align-items-center mb-3">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
             <span class="small text-secondary">Min 8 chars with at least 1 letter and 1 number</span>
             <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" id="fp-toggle-pw">
               <i class="bi bi-eye me-1"></i>Show Passwords

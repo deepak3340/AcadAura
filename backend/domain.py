@@ -58,7 +58,18 @@ def _get_calendar_cache(conn: Any) -> tuple[list[dict[str, Any]], list[dict[str,
             ORDER BY start_date ASC
             """
         )
-        holidays = cur.fetchall()
+        raw_holidays = cur.fetchall()
+
+    holidays = [
+        {
+            "name": hol["name"],
+            "start_d": to_date_str(hol["start_date"]),
+            "end_d": to_date_str(hol["end_date"]),
+            "scope": hol["scope"],
+            "is_active": bool(hol["is_active"]),
+        }
+        for hol in raw_holidays
+    ]
 
     payload = (weekly_offs, holidays)
     if has_request_context():
@@ -82,9 +93,11 @@ def check_calendar_day(
             }
 
     for hol in holidays:
-        start_d = to_date_str(hol["start_date"])
-        end_d = to_date_str(hol["end_date"])
-        if hol["is_active"] and start_d <= date_str <= end_d and hol["scope"] in scopes:
+        if (
+            hol["is_active"]
+            and hol["start_d"] <= date_str <= hol["end_d"]
+            and hol["scope"] in scopes
+        ):
             hol_name = hol["name"]
             return {
                 "isWorkingDay": False,
@@ -122,6 +135,15 @@ def is_teacher_assigned_on_date(
     date_str: str,
 ) -> bool:
     sec = section_name or ""
+    cache_key = (teacher_id, class_id, sec, date_str)
+    if has_request_context():
+        cache = getattr(g, "_acadaura_assign_cache", None)
+        if cache is None:
+            cache = {}
+            g._acadaura_assign_cache = cache
+        elif cache_key in cache:
+            return cache[cache_key]
+
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -136,7 +158,11 @@ def is_teacher_assigned_on_date(
             """,
             (teacher_id, class_id, sec, date_str, date_str),
         )
-        return cur.fetchone() is not None
+        assigned = cur.fetchone() is not None
+
+    if has_request_context():
+        g._acadaura_assign_cache[cache_key] = assigned
+    return assigned
 
 
 def get_attendance_lock(
@@ -152,12 +178,14 @@ def get_attendance_lock(
         if scope == "staff":
             cur.execute(
                 """
-                SELECT * FROM public.attendance_locks
-                WHERE scope = 'staff'
-                  AND COALESCE(academic_year_id, '') = ''
-                  AND COALESCE(class_id, '') = ''
-                  AND section_name = ''
-                  AND lock_date = %s::date
+                SELECT al.*, u.full_name AS locked_by_name
+                FROM public.attendance_locks al
+                LEFT JOIN public.users u ON u.id = al.locked_by
+                WHERE al.scope = 'staff'
+                  AND COALESCE(al.academic_year_id, '') = ''
+                  AND COALESCE(al.class_id, '') = ''
+                  AND al.section_name = ''
+                  AND al.lock_date = %s::date
                 LIMIT 1
                 """,
                 (lock_date,),
@@ -165,12 +193,14 @@ def get_attendance_lock(
         else:
             cur.execute(
                 """
-                SELECT * FROM public.attendance_locks
-                WHERE scope = 'student'
-                  AND COALESCE(academic_year_id, '') = %s
-                  AND COALESCE(class_id, '') = %s
-                  AND section_name = %s
-                  AND lock_date = %s::date
+                SELECT al.*, u.full_name AS locked_by_name
+                FROM public.attendance_locks al
+                LEFT JOIN public.users u ON u.id = al.locked_by
+                WHERE al.scope = 'student'
+                  AND COALESCE(al.academic_year_id, '') = %s
+                  AND COALESCE(al.class_id, '') = %s
+                  AND al.section_name = %s
+                  AND al.lock_date = %s::date
                 LIMIT 1
                 """,
                 (academic_year_id or "", class_id or "", section_name or "", lock_date),

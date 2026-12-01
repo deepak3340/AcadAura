@@ -199,16 +199,18 @@ def principal_dashboard() -> Any:
                 for r in cur.fetchall()
             ]
 
-            cur.execute("SELECT COUNT(*) AS cnt FROM public.classes WHERE status = 'archived'")
-            arch_classes = int(cur.fetchone()["cnt"])
             cur.execute(
-                "SELECT COUNT(*) AS cnt FROM public.users WHERE role = 'staff' AND status = 'archived'"
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM public.classes WHERE status = 'archived') AS archived_classes,
+                    (SELECT COUNT(*) FROM public.users WHERE role = 'staff' AND status = 'archived') AS archived_staff,
+                    (SELECT COUNT(*) FROM public.students WHERE lifecycle_status = 'archived') AS archived_students
+                """
             )
-            arch_staff = int(cur.fetchone()["cnt"])
-            cur.execute(
-                "SELECT COUNT(*) AS cnt FROM public.students WHERE lifecycle_status = 'archived'"
-            )
-            arch_students = int(cur.fetchone()["cnt"])
+            arch_row = cur.fetchone() or {}
+            arch_classes = int(arch_row.get("archived_classes") or 0)
+            arch_staff = int(arch_row.get("archived_staff") or 0)
+            arch_students = int(arch_row.get("archived_students") or 0)
 
         return jsonify(
             {
@@ -519,8 +521,8 @@ def get_student_attendance() -> Any:
             cur.execute(sql, tuple(params))
             rows = cur.fetchall()
 
-            locked_by_name = ""
-            if lock and lock.get("locked_by"):
+            locked_by_name = (lock.get("locked_by_name") or "") if lock else ""
+            if lock and lock.get("locked_by") and not locked_by_name:
                 cur.execute(
                     "SELECT full_name FROM public.users WHERE id = %s LIMIT 1",
                     (lock["locked_by"],),
@@ -703,6 +705,7 @@ def save_student_attendance() -> Any:
             )
             enr_map = {r["id"]: r for r in cur.fetchall()}
 
+            normalized_by_enr: dict[str, tuple[str, str, str, str]] = {}
             for rec in records:
                 enr_id = str(rec.get("enrollmentId") or "").strip()
                 student_id = str(rec.get("studentId") or "").strip()
@@ -713,18 +716,7 @@ def save_student_attendance() -> Any:
                 if not enr or enr["student_id"] != student_id:
                     continue
 
-                if status == "not_marked":
-                    cur.execute(
-                        """
-                        DELETE FROM public.student_attendance
-                        WHERE enrollment_id = %s AND attendance_date = %s::date
-                        """,
-                        (enr_id, date_str),
-                    )
-                    not_marked_cnt += 1
-                    continue
-
-                if status not in ("present", "absent", "leave"):
+                if status != "not_marked" and status not in ("present", "absent", "leave"):
                     return (
                         jsonify(
                             {
@@ -735,16 +727,63 @@ def save_student_attendance() -> Any:
                         400,
                     )
 
-                att_id = generate_id("sat")
+                normalized_by_enr[enr_id] = (
+                    student_id,
+                    enr.get("section_name") or "",
+                    status,
+                    note,
+                )
+
+            delete_enr_ids: list[str] = []
+            upsert_ids: list[str] = []
+            upsert_student_ids: list[str] = []
+            upsert_enr_ids: list[str] = []
+            upsert_sections: list[str] = []
+            upsert_statuses: list[str] = []
+            upsert_notes: list[str] = []
+
+            for enr_id, (student_id, sec_name, status, note) in normalized_by_enr.items():
+                if status == "not_marked":
+                    delete_enr_ids.append(enr_id)
+                    not_marked_cnt += 1
+                    continue
+                upsert_ids.append(generate_id("sat"))
+                upsert_student_ids.append(student_id)
+                upsert_enr_ids.append(enr_id)
+                upsert_sections.append(sec_name)
+                upsert_statuses.append(status)
+                upsert_notes.append(note)
+                if status == "present":
+                    present_cnt += 1
+                elif status == "absent":
+                    absent_cnt += 1
+                else:
+                    leave_cnt += 1
+
+            if delete_enr_ids:
+                cur.execute(
+                    """
+                    DELETE FROM public.student_attendance
+                    WHERE attendance_date = %s::date AND enrollment_id = ANY(%s)
+                    """,
+                    (date_str, delete_enr_ids),
+                )
+
+            if upsert_enr_ids:
                 cur.execute(
                     """
                     INSERT INTO public.student_attendance (
                         id, student_id, enrollment_id, academic_year_id, class_id,
                         section_name, attendance_date, status, note, marked_by,
                         marked_at, updated_at
-                    ) VALUES (
-                        %s, %s, %s, %s, %s, %s, %s::date, %s, %s, %s, NOW(), NOW()
                     )
+                    SELECT
+                        u.id, u.student_id, u.enrollment_id, %s, %s,
+                        u.section_name, %s::date, u.status, u.note, %s,
+                        NOW(), NOW()
+                    FROM unnest(
+                        %s::text[], %s::text[], %s::text[], %s::text[], %s::text[], %s::text[]
+                    ) AS u(id, student_id, enrollment_id, section_name, status, note)
                     ON CONFLICT (enrollment_id, attendance_date) DO UPDATE SET
                         status = EXCLUDED.status,
                         note = EXCLUDED.note,
@@ -752,24 +791,18 @@ def save_student_attendance() -> Any:
                         updated_at = NOW()
                     """,
                     (
-                        att_id,
-                        student_id,
-                        enr_id,
                         ay_id,
                         class_id,
-                        enr.get("section_name") or "",
                         date_str,
-                        status,
-                        note,
                         sess["userId"],
+                        upsert_ids,
+                        upsert_student_ids,
+                        upsert_enr_ids,
+                        upsert_sections,
+                        upsert_statuses,
+                        upsert_notes,
                     ),
                 )
-                if status == "present":
-                    present_cnt += 1
-                elif status == "absent":
-                    absent_cnt += 1
-                else:
-                    leave_cnt += 1
 
         write_audit_log(
             conn,
@@ -1206,53 +1239,79 @@ def save_staff_attendance() -> Any:
             )
 
         saved_count = 0
+        normalized_by_staff: dict[str, tuple[str, str]] = {}
+        for rec in records:
+            staff_id = str(rec.get("staffId") or "").strip()
+            status = str(rec.get("status") or "not_marked").strip()
+            remarks = str(rec.get("remarks") or "").strip()[:300]
+            if not staff_id:
+                continue
+            if status != "not_marked" and status not in valid_staff_statuses:
+                return (
+                    jsonify(
+                        {
+                            "success": False,
+                            "error": f"Invalid staff attendance status: {status}",
+                        }
+                    ),
+                    400,
+                )
+            normalized_by_staff[staff_id] = (status, remarks)
+
+        delete_staff_ids: list[str] = []
+        upsert_ids: list[str] = []
+        upsert_staff_ids: list[str] = []
+        upsert_statuses: list[str] = []
+        upsert_remarks: list[str] = []
+
+        for staff_id, (status, remarks) in normalized_by_staff.items():
+            if status == "not_marked":
+                delete_staff_ids.append(staff_id)
+                continue
+            upsert_ids.append(generate_id("stfa"))
+            upsert_staff_ids.append(staff_id)
+            upsert_statuses.append(status)
+            upsert_remarks.append(remarks)
+            saved_count += 1
+
         with conn.cursor() as cur:
-            for rec in records:
-                staff_id = str(rec.get("staffId") or "").strip()
-                status = str(rec.get("status") or "not_marked").strip()
-                remarks = str(rec.get("remarks") or "").strip()[:300]
-                if not staff_id:
-                    continue
+            if delete_staff_ids:
+                cur.execute(
+                    """
+                    DELETE FROM public.staff_attendance
+                    WHERE attendance_date = %s::date AND staff_id = ANY(%s)
+                    """,
+                    (date_str, delete_staff_ids),
+                )
 
-                if status == "not_marked":
-                    cur.execute(
-                        """
-                        DELETE FROM public.staff_attendance
-                        WHERE staff_id = %s AND attendance_date = %s::date
-                        """,
-                        (staff_id, date_str),
-                    )
-                    continue
-
-                if status not in valid_staff_statuses:
-                    return (
-                        jsonify(
-                            {
-                                "success": False,
-                                "error": f"Invalid staff attendance status: {status}",
-                            }
-                        ),
-                        400,
-                    )
-
-                att_id = generate_id("stfa")
+            if upsert_staff_ids:
                 cur.execute(
                     """
                     INSERT INTO public.staff_attendance (
                         id, staff_id, attendance_date, status, remarks, marked_by,
                         marked_at, updated_at
-                    ) VALUES (
-                        %s, %s, %s::date, %s, %s, %s, NOW(), NOW()
                     )
+                    SELECT
+                        u.id, u.staff_id, %s::date, u.status, u.remarks, %s,
+                        NOW(), NOW()
+                    FROM unnest(
+                        %s::text[], %s::text[], %s::text[], %s::text[]
+                    ) AS u(id, staff_id, status, remarks)
                     ON CONFLICT (staff_id, attendance_date) DO UPDATE SET
                         status = EXCLUDED.status,
                         remarks = EXCLUDED.remarks,
                         marked_by = EXCLUDED.marked_by,
                         updated_at = NOW()
                     """,
-                    (att_id, staff_id, date_str, status, remarks, sess["userId"]),
+                    (
+                        date_str,
+                        sess["userId"],
+                        upsert_ids,
+                        upsert_staff_ids,
+                        upsert_statuses,
+                        upsert_remarks,
+                    ),
                 )
-                saved_count += 1
 
         write_audit_log(
             conn,

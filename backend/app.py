@@ -1,12 +1,14 @@
 import gzip
 from io import BytesIO
+import logging
 import os
 from pathlib import Path
 import secrets
+import time
 from typing import Any
 
 from dotenv import load_dotenv
-from flask import Blueprint, Flask, jsonify, request, send_from_directory
+from flask import Blueprint, Flask, g, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -30,8 +32,13 @@ def create_app() -> Flask:
         static_folder=str(STATIC_DIR),
         static_url_path="/static",
     )
+    if not app.logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        app.logger.addHandler(handler)
+    app.logger.setLevel(logging.INFO)
 
-    secret_key = (os.getenv("FLASK_SECRET_KEY") or "").strip()
+    secret_key = (os.getenv("FLASK_SECRET_KEY") or os.getenv("SESSION_SECRET") or "").strip()
     if not secret_key:
         secret_key = secrets.token_hex(32)
     app.secret_key = secret_key
@@ -64,6 +71,7 @@ def create_app() -> Flask:
                 {
                     "success": False,
                     "status": "unconfigured",
+                    "database": "unconfigured",
                     "databaseConfigured": False,
                     "dbReachable": False,
                     "supabaseConfigured": bool(supa_url),
@@ -73,11 +81,13 @@ def create_app() -> Flask:
 
         ok, err = check_db_connection()
         if not ok:
+            g.error_category = "database_unreachable"
             return (
                 jsonify(
                     {
                         "success": False,
                         "status": "error",
+                        "database": "error",
                         "databaseConfigured": True,
                         "dbReachable": False,
                         "supabaseConfigured": bool(supa_url),
@@ -91,6 +101,7 @@ def create_app() -> Flask:
             {
                 "success": True,
                 "status": "ok",
+                "database": "connected",
                 "databaseConfigured": True,
                 "dbReachable": True,
                 "supabaseConfigured": bool(supa_url),
@@ -116,6 +127,7 @@ def create_app() -> Flask:
 
     @app.errorhandler(DatabaseNotConfiguredError)
     def handle_db_unconfigured(err: DatabaseNotConfiguredError) -> Any:
+        g.error_category = "database_unconfigured"
         return (
             jsonify(
                 {
@@ -128,6 +140,7 @@ def create_app() -> Flask:
 
     @app.errorhandler(HTTPException)
     def handle_http_exception(err: HTTPException) -> Any:
+        g.error_category = f"http_{err.code or 500}"
         if request.path.startswith("/api/"):
             return (
                 jsonify(
@@ -146,7 +159,13 @@ def create_app() -> Flask:
     def handle_unexpected(err: Exception) -> Any:
         if isinstance(err, HTTPException):
             return handle_http_exception(err)
-        app.logger.exception("Unhandled AcadAura backend error")
+        g.error_category = "unhandled_exception"
+        app.logger.exception(
+            "Unhandled AcadAura backend error request_id=%s method=%s path=%s",
+            getattr(g, "request_id", "-"),
+            request.method,
+            request.path,
+        )
         return (
             jsonify(
                 {
@@ -157,6 +176,13 @@ def create_app() -> Flask:
             500,
         )
 
+    @app.before_request
+    def start_request_tracking() -> None:
+        g._req_start = time.perf_counter()
+        raw_req_id = (request.headers.get("X-Request-ID") or "").strip()
+        safe_req_id = "".join(c for c in raw_req_id if c.isalnum() or c in "-_")[:48]
+        g.request_id = safe_req_id or secrets.token_hex(6)
+
     @app.after_request
     def add_security_and_compression(resp: Any) -> Any:
         origin = (request.headers.get("Origin") or "").strip().rstrip("/")
@@ -165,9 +191,13 @@ def create_app() -> Flask:
         if origin and origin in cors_allowed_origins:
             resp.headers["Access-Control-Allow-Origin"] = origin
             resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
-            resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
-            resp.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+            resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Request-ID"
+            resp.headers["Access-Control-Expose-Headers"] = "Content-Disposition, X-Request-ID"
             resp.headers["Access-Control-Max-Age"] = "600"
+
+        req_id = getattr(g, "request_id", None)
+        if req_id:
+            resp.headers["X-Request-ID"] = req_id
 
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -175,8 +205,8 @@ def create_app() -> Flask:
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'",
         )
-        is_prod = os.getenv("APP_ENV", "").strip().lower() == "production"
-        if request.is_secure or is_prod:
+        # Send HSTS only on actual HTTPS connections so local HTTP LAN access is never upgraded to HTTPS.
+        if request.is_secure:
             resp.headers.setdefault(
                 "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
             )
@@ -184,6 +214,23 @@ def create_app() -> Flask:
             resp.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/static/") and not request.path.startswith("/static/vendor/"):
             resp.headers["Cache-Control"] = "public, max-age=3600"
+
+        # Sanitized structured access log for API routes & error responses (never logs tokens, headers, or bodies)
+        if request.path.startswith("/api/") or resp.status_code >= 400:
+            start = getattr(g, "_req_start", None)
+            duration_ms = round((time.perf_counter() - start) * 1000, 2) if start else 0.0
+            err_cat = getattr(g, "error_category", None)
+            if not err_cat and resp.status_code >= 400 and request.path != "/api/health":
+                err_cat = f"http_{resp.status_code}"
+            app.logger.info(
+                "api_request request_id=%s method=%s path=%s status=%s duration_ms=%s outcome=%s",
+                req_id or "-",
+                request.method,
+                request.path,
+                resp.status_code,
+                duration_ms,
+                err_cat or ("unconfigured" if request.path == "/api/health" and resp.status_code == 503 else "ok"),
+            )
 
         # Gzip compress eligible text/json payloads >= 1 KB if client accepts gzip
         if (
@@ -224,4 +271,4 @@ app = create_app()
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT") or "3000")
-    app.run(host="0.0.0.0", port=port, debug=os.getenv("APP_ENV") == "development")
+    app.run(host="0.0.0.0", port=port, debug=False)
